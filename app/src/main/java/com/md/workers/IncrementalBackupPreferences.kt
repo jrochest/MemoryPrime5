@@ -21,6 +21,11 @@ object IncrementalBackupPreferences {
     const val REQUEST_CODE_FOR_LOCATION_3 = 171
     const val REQUEST_CODE_FOR_LOCATION_4 = 172
 
+    // The encrypted backup location is deliberately kept out of requestCodeToKey and
+    // getBackupLocationsFromPrefs so the existing unencrypted backup flows never touch it.
+    const val REQUEST_CODE_FOR_ENCRYPTED_LOCATION = 173
+    const val ENCRYPTED_BACKUP_LOCATION_KEY = "encrypted_backup_location_key"
+
     const val BACKUP_LOCATION_KEY_1 = "backup_location_key"
     const val BACKUP_LOCATION_KEY_2 = "backup_location_key_2"
     const val BACKUP_LOCATION_KEY_3 = "backup_location_key_3b"
@@ -69,6 +74,11 @@ object IncrementalBackupPreferences {
             }
         }
         return backupLocations
+    }
+
+    fun getEncryptedBackupLocationFromPrefs(context: Context): Uri? {
+        val sharedPref = context.getSharedPreferences(BACKUP_LOCATION_FILE, Context.MODE_PRIVATE)
+        return sharedPref.getString(ENCRYPTED_BACKUP_LOCATION_KEY, null)?.let { Uri.parse(it) }
     }
 
     fun simplifyName(backupLocation: String): String {

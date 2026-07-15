@@ -1,6 +1,7 @@
 package com.md
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Environment
@@ -51,19 +52,28 @@ class AudioRecorder @Inject constructor(
 
     /**
      * Stops a recording that has been previously started.
+     *
+     * [isRecorded] is only set to true if the resulting file is verified playable, so
+     * callers can rely on it before persisting the filename onto a note.
      */
     @Throws(java.lang.Exception::class)
     fun stop() {
+        var stopFailed = false
         try {
             isRecording = false
             recorder!!.stop()
         } catch (e: Exception) {
+            // MediaRecorder.stop() throwing means no valid audio data was captured; the MP4
+            // moov atom was never written, so any file on disk is unplayable.
+            stopFailed = true
             print("Error during stop and release$e")
         } finally {
             try {
                 recorder!!.release()
                 val audioFileExists = File(path)
-                if (audioFileExists.length() > 4_000_000) {
+                if (stopFailed) {
+                    audioFileExists.delete()
+                } else if (audioFileExists.length() > 4_000_000) {
                     // Typically this means that the recording didn't stop correctly.
                     audioFileExists.delete()
                 }
@@ -82,8 +92,31 @@ class AudioRecorder @Inject constructor(
             // When I whisper reasonably loud the level is about 2000.
             audioFileExists.delete()
             throw RecordingTooQuiet()
+        } else if (!hasPlayableAudioDuration(audioFileExists)) {
+            // A file can pass the size check yet still be truncated or corrupt. Never mark
+            // it recorded, or the note would save a filename that errors at review time.
+            audioFileExists.delete()
+            ToastSingleton.getInstance().error("Recording unplayable. Deleted. Record again.")
         } else {
             isRecorded = true
+        }
+    }
+
+    private fun hasPlayableAudioDuration(file: File): Boolean {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.path)
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            durationMs != null && durationMs > 0
+        } catch (e: Exception) {
+            false
+        } finally {
+            try {
+                retriever.release()
+            } catch (e: Exception) {
+                // Ignore release failures.
+            }
         }
     }
 
@@ -112,8 +145,11 @@ class AudioRecorder @Inject constructor(
             // This sounds better than default with Kimura boom mic.
             localRecorder.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             localRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            // I switched to this and test just with the Shokz headphones. Be ready to revert.
-            localRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC_ELD)
+            // AAC-LC: the most broadly supported profile for MediaPlayer playback. AAC_ELD
+            // (used for a while after testing with the Shokz headphones) has spottier decoder
+            // support across devices and is a suspected source of intermittent playback
+            // errors on notes recorded with it.
+            localRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             localRecorder.setAudioChannels(1)
             localRecorder.setAudioEncodingBitRate(128000)
             localRecorder.setAudioSamplingRate(44100)

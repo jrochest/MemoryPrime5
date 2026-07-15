@@ -23,6 +23,9 @@ import java.util.zip.ZipInputStream
 
 
 object IncrementalBackupManager {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val encryptedZipDispatcher = Dispatchers.IO.limitedParallelism(2)
+
     fun openBackupDir(activity: Activity, requestCode: Int) {
         TtsSpeaker.speak(
             "Create a new directory where you would like backup files to be" +
@@ -56,6 +59,71 @@ object IncrementalBackupManager {
         }
     }
 
+    fun openEncryptedBackupDir(activity: Activity) {
+        TtsSpeaker.speak(
+            "Create a new directory where encrypted backup files should be" +
+                    " written. Then click allow to grant this app access."
+        )
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            flags = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        }
+        ActivityCompat.startActivityForResult(
+            activity, intent, IncrementalBackupPreferences.REQUEST_CODE_FOR_ENCRYPTED_LOCATION, null
+        )
+    }
+
+    /** Persists the user-picked encrypted backup directory. Returns true on success. */
+    fun setEncryptedBackupLocation(context: Context, data: Intent): Boolean {
+        val sourceTreeUri: Uri = data.data ?: return false
+        context.contentResolver.takePersistableUriPermission(
+            sourceTreeUri,
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        )
+        context.getSharedPreferences(
+            IncrementalBackupPreferences.BACKUP_LOCATION_FILE, Context.MODE_PRIVATE
+        ).edit()
+            .putString(
+                IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY,
+                sourceTreeUri.toString()
+            )
+            .apply()
+        return true
+    }
+
+    /**
+     * Runs the incremental backup with AES-256 encrypted zips to the dedicated encrypted
+     * backup location. Requires a password from [BackupPasswordStore] and a configured
+     * location; speaks an error otherwise. The unencrypted backup flows are unaffected.
+     */
+    fun createAndWriteEncryptedZipBackup(
+        context: Context,
+        contentResolver: ContentResolver,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
+        val password = BackupPasswordStore.getPassword(context)
+        if (password == null) {
+            TtsSpeaker.error("Set an encrypted backup password in settings first")
+            onFinished?.invoke(false)
+            return
+        }
+        val locationUri = IncrementalBackupPreferences.getEncryptedBackupLocationFromPrefs(context)
+        if (locationUri == null) {
+            TtsSpeaker.error("No encrypted backup location configured")
+            onFinished?.invoke(false)
+            return
+        }
+        val locations = mutableMapOf(
+            IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY to Pair(locationUri, "")
+        )
+        backupToUris(
+            context, contentResolver, locations, shouldSpeak = true,
+            // Always validate previous encrypted zips: an interrupted encrypted backup can
+            // leave truncated zips that the timestamp-based skip logic would keep forever.
+            runExtraValidation = true, onFinished = onFinished,
+            backupModeStateModel = null, password = password
+        )
+    }
+
     fun createAndWriteZipBackToNewLocation(
         context: SpacedRepeaterActivity,
         data: Intent,
@@ -87,7 +155,8 @@ object IncrementalBackupManager {
         shouldSpeak: Boolean = false,
         runExtraValidation: Boolean,
         onFinished: ((Boolean) -> Unit)?,
-        backupModeStateModel: BackupModeStateModel?
+        backupModeStateModel: BackupModeStateModel?,
+        password: String? = null
     ) {
         GlobalScope.launch(Dispatchers.Main) {
             if (shouldSpeak) TtsSpeaker.speak("starting backup")
@@ -99,7 +168,8 @@ object IncrementalBackupManager {
                     shouldSpeak,
                     context,
                     runExtraValidation,
-                    backupModeStateModel
+                    backupModeStateModel,
+                    password
                 )
                 launch (Dispatchers.Main) {
                     onFinished?.invoke(result)
@@ -121,7 +191,8 @@ object IncrementalBackupManager {
         shouldSpeak: Boolean,
         context: Context,
         runExtraValidation: Boolean,
-        backupModeStateModel: BackupModeStateModel?
+        backupModeStateModel: BackupModeStateModel?,
+        password: String? = null
     ) : Boolean {
         var success = false
         val validBackupUris = backupUrisFromPrefs.filter { uriMapEntry ->
@@ -215,7 +286,7 @@ object IncrementalBackupManager {
                 }
 
                 // consider it a success if just one succeeds.
-                success = success or zipBackup(validBackupUris, context, contentResolver, mutableListOf(databaseFile), dirsToZip, audioDirectoryToAudioFiles, runExtraValidation, audioDirectoryToModificationTime, shouldSpeak, backupModeStateModel)
+                success = success or zipBackup(validBackupUris, context, contentResolver, mutableListOf(databaseFile), dirsToZip, audioDirectoryToAudioFiles, runExtraValidation, audioDirectoryToModificationTime, shouldSpeak, backupModeStateModel, password)
             }
         }
         return success
@@ -231,7 +302,8 @@ object IncrementalBackupManager {
         runExtraValidation: Boolean,
         audioDirectoryToModificationTime: MutableMap<String, Long>,
         shouldSpeak: Boolean,
-        backupModeStateModel: BackupModeStateModel?
+        backupModeStateModel: BackupModeStateModel?,
+        password: String? = null
     ) : Boolean {
         var success = false
         for (uriMapping in validBackupUris) {
@@ -285,7 +357,7 @@ object IncrementalBackupManager {
                     } else {
                         val output = FileOutputStream(descriptor)
                         println("zipping database $databaseFilesToZip")
-                        if (MemPrimeManager.zip(databaseFilesToZip, dirsToZip, output)) {
+                        if (MemPrimeManager.zip(databaseFilesToZip, dirsToZip, output, password)) {
                             println("Backed up database successful")
                         } else {
                             TtsSpeaker.error("Database zipping failed for " + uriMapping.key)
@@ -299,8 +371,13 @@ object IncrementalBackupManager {
                 }
 
                 val taskList = mutableListOf<Deferred<Boolean>>()
+                // Unencrypted zips keep the old fully-parallel IO behavior. AES encryption
+                // multiplies per-stream memory and CPU (deflater + cipher per zip), and
+                // running ~64 at once crashes with a native bad_alloc, so cap those.
+                val zipDispatcher =
+                    if (password != null) encryptedZipDispatcher else Dispatchers.IO
                 audioDirectoryToAudioFiles.forEach { (dirName, fileList) ->
-                    taskList.add(GlobalScope.async(Dispatchers.IO) {
+                    taskList.add(GlobalScope.async(zipDispatcher) {
                         // This block returns early if it determines a new audio file zip is not
                         // needed for the directory.
                         val previousBackup = backupRoot.findFile("$dirName.zip")
@@ -310,7 +387,16 @@ object IncrementalBackupManager {
                                 TtsSpeaker.speak("Empty $dirName")
                                 // fall through to the delete below
                                 previousBackup.delete()
-                            } else if (runExtraValidation && !isZipValidAndHasExpectedAudioFiles(previousBackup, contentResolver, fileList)) {
+                            } else if (runExtraValidation && (
+                                    if (password == null) {
+                                        !isZipValidAndHasExpectedAudioFiles(
+                                            previousBackup, contentResolver, fileList)
+                                    } else {
+                                        // java.util.zip cannot read AES entries; validate
+                                        // with zip4j instead.
+                                        !isEncryptedZipValidAndHasExpectedAudioFiles(
+                                            previousBackup, contentResolver, fileList, password)
+                                    })) {
                                 // If there is an empty backup zip. Write the file again.
                                 // fall through to the delete below
                                 // Recreate backup.
@@ -349,7 +435,7 @@ object IncrementalBackupManager {
                             val descriptor = contentResolver.openFileDescriptor(dirZip.uri, "w")
                             descriptor?.use {
                                 val output = FileOutputStream(it.fileDescriptor)
-                                val successfullyWroteZip = MemPrimeManager.zip(fileList, dirsToZip, output)
+                                val successfullyWroteZip = MemPrimeManager.zip(fileList, dirsToZip, output, password)
                                 if (successfullyWroteZip) {
                                     GlobalScope.launch(Dispatchers.Main) {
                                         ToastSingleton.getInstance()
@@ -392,6 +478,51 @@ object IncrementalBackupManager {
             }
         }
         return success
+    }
+
+    /**
+     * Validates an AES-encrypted zip by streaming through every entry with zip4j (which
+     * decrypts and so detects truncation from an interrupted backup) and comparing the
+     * entry count with the expected file list.
+     */
+    private fun isEncryptedZipValidAndHasExpectedAudioFiles(
+        zipToValidate: DocumentFile,
+        contentResolver: ContentResolver,
+        expectedFileList: List<File>,
+        password: String
+    ): Boolean {
+        val expectedCount = expectedFileList.size
+        var count = 0
+        val openFileDescriptor =
+            contentResolver.openFileDescriptor(zipToValidate.uri, "r") ?: return false
+        openFileDescriptor.use { descriptor ->
+            return try {
+                val zis = net.lingala.zip4j.io.inputstream.ZipInputStream(
+                    BufferedInputStream(FileInputStream(descriptor.fileDescriptor)),
+                    password.toCharArray()
+                )
+                zis.use {
+                    val skipBuffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val header = it.nextEntry ?: break
+                        if (!header.isDirectory) count++
+                        // Read the entry through; decryption failures and truncation throw.
+                        while (it.read(skipBuffer) != -1) {
+                            // Draining the entry is the validation.
+                        }
+                    }
+                }
+                if (expectedCount == count) {
+                    true
+                } else {
+                    println("encrypted zip expectedCount $expectedCount actualCount $count")
+                    false
+                }
+            } catch (e: Exception) {
+                println("encrypted zip validation error $e")
+                false
+            }
+        }
     }
 
     private fun isZipValidAndHasExpectedAudioFiles(

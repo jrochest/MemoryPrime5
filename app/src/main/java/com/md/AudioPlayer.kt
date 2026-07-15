@@ -4,7 +4,6 @@ package com.md
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.media.MediaPlayer.OnCompletionListener
 import android.media.audiofx.LoudnessEnhancer
 import android.util.LruCache
 import com.md.modesetters.TtsSpeaker
@@ -17,10 +16,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
 import java.lang.Exception
 import javax.inject.Inject
-import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.resume
 
 @ActivityScoped
 class AudioPlayer @Inject constructor(
@@ -96,48 +94,116 @@ class AudioPlayer @Inject constructor(
 
 
     /** A wrapper for a combination of a file and media player. */
-    inner class MediaPlayerForASingleFile(audioFileName: ValidatedAudioFileName) {
+    inner class MediaPlayerForASingleFile(val fileName: ValidatedAudioFileName) {
         var hasCompletedPlaybackSinceBecomingPrimary: Boolean = false
         var isCleanedUp: Boolean = false
+            private set
+        private var isAwaitingCompletion = false
+        private var releasePending = false
         val mediaPlayer = MediaPlayer()
         private var loudnessEnhancer: LoudnessEnhancer? = null
 
         init {
-            with(mediaPlayer) {
+            try {
+                with(mediaPlayer) {
+                    if (stateModel.increaseLoudness.value) {
+                        // Assign the field (not a shadowing local) so cleanup() releases it.
+                        // AudioEffect instances are a limited system-wide resource.
+                        loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
+                            // As of 2024 Q1 this does increase volume.
+                            // 7000 is easily perceivable as loader than 700, and 0 easily
+                            // perceivable as quieter than 700. This also makes the audio sound
+                            // less clear at high values.
+                            setTargetGain(700)
+                            enabled = true
+                        }
+                    }
 
-                if (stateModel.increaseLoudness.value) {
-                    val loudnessEnhancer = LoudnessEnhancer(mediaPlayer.audioSessionId)
-                    // As of 2024 Q1 this does increase volume.
-                    // 7000 is easily perceivable as loader than 700, and 0 easily perceivable as
-                    // quieter than 700. This also makes the audio sound less clear at high values.
-                    loudnessEnhancer.setTargetGain(700)
-                    loudnessEnhancer.enabled = true
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .build()
+                    )
+                    setDataSource(fileName.originalMediaFile)
+                    prepare()
+
+                    // Note playback crashes without this.
+                    playbackParams = playbackParams.setSpeed(
+                        if (stateModel.speedUpPlayback.value) playbackSpeedBaseOnErrorRates else 1f
+                    )
+
+                    isLooping = false
+                    pause()
                 }
+            } catch (e: Exception) {
+                // A half-constructed player (e.g. prepare() failed on a corrupt file) still
+                // holds native resources; release before letting the failure propagate.
+                releaseNow()
+                throw e
+            }
+        }
 
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .build()
-                )
-                setDataSource(audioFileName.originalMediaFile)
-                prepare()
-
-                // Note playback crashes without this.
-                playbackParams = playbackParams.setSpeed(
-                    if (stateModel.speedUpPlayback.value) playbackSpeedBaseOnErrorRates else 1f
-                )
-
-                isLooping = false
-                pause()
+        /**
+         * Starts playback from the beginning and suspends until it finishes.
+         *
+         * @return true if playback completed, false if the MediaPlayer reported an error.
+         */
+        suspend fun playAndAwaitCompletion(): Boolean {
+            isAwaitingCompletion = true
+            try {
+                return suspendCancellableCoroutine { continuation ->
+                    fun detachListeners() {
+                        mediaPlayer.setOnCompletionListener(null)
+                        mediaPlayer.setOnErrorListener(null)
+                    }
+                    mediaPlayer.setOnCompletionListener {
+                        detachListeners()
+                        if (continuation.isActive) continuation.resume(true)
+                    }
+                    mediaPlayer.setOnErrorListener { _, what, _ ->
+                        // Android MediaPlayer Error -38 typically indicates an Invalid State
+                        // Exception from the native multimedia framework. Once a player errors
+                        // it stays broken; the caller evicts it and retries with a fresh one.
+                        println("OnErrorListener: $what")
+                        TtsSpeaker.speak("playback error $what")
+                        detachListeners()
+                        if (continuation.isActive) continuation.resume(false)
+                        true
+                    }
+                    continuation.invokeOnCancellation { detachListeners() }
+                    // The listeners must be attached before start() so that a very short file
+                    // can't complete before anyone is listening, which would suspend forever.
+                    try {
+                        mediaPlayer.seekTo(0)
+                        mediaPlayer.start()
+                    } catch (e: IllegalStateException) {
+                        detachListeners()
+                        if (continuation.isActive) continuation.resume(false)
+                    }
+                }
+            } finally {
+                isAwaitingCompletion = false
+                if (releasePending) releaseNow()
             }
         }
 
         fun cleanup() {
             isCleanedUp = true
-            mediaPlayer.release()
+            if (isAwaitingCompletion) {
+                // Evicted from the cache mid-playback. Releasing now would kill the audio and
+                // strand the awaiting coroutine, so defer until playback finishes.
+                releasePending = true
+                return
+            }
+            releaseNow()
+        }
+
+        private fun releaseNow() {
+            // Release the effect before its audio session disappears with the player.
             loudnessEnhancer?.release()
             loudnessEnhancer = null
+            mediaPlayer.release()
         }
     }
 
@@ -154,74 +220,56 @@ class AudioPlayer @Inject constructor(
                 .error("Null file path. You should probably delete this note Jacob.")
             return false
         }
-        var localCurrentPlayer: MediaPlayerForASingleFile? = null
-        try {
-            localCurrentPlayer = preload(audioFileName)
-        } catch (e: IOException) {
-            TtsSpeaker.speak("IOException loading audio file. Delete or record again: " + e.message)
-            e.printStackTrace()
-        } catch (e: IllegalStateException) {
-            TtsSpeaker.speak("IllegalStateException loading audio file. Delete or record again: " + e.message)
-            e.printStackTrace()
-        }
-        if (localCurrentPlayer == null) {
-            return false
-        }
-        val fileNeededToBeFreshlyLoaded: Boolean
-        if (localCurrentPlayer != focusedPlayer) {
-            fileNeededToBeFreshlyLoaded = true
-            focusedPlayer?.mediaPlayer?.pause()
-            focusedPlayer = localCurrentPlayer
-            localCurrentPlayer.hasCompletedPlaybackSinceBecomingPrimary = false
-        } else {
-            fileNeededToBeFreshlyLoaded = false
-        }
-        val mediaPlayer = localCurrentPlayer.mediaPlayer
-        mediaPlayer.seekTo(0)
-        mediaPlayer.start()
-        suspend fun awaitCompletion(): MediaPlayer? = suspendCancellableCoroutine { continuation ->
-            val callback =
-                OnCompletionListener { mp ->  // Implementation of some callback interface
-                    continuation.resume(mp) {
-                        mediaPlayer.setOnCompletionListener(null)
-                        mediaPlayer.setOnErrorListener(null)
-                    }
+        // A player that reports an error stays broken until released, so on failure it is
+        // evicted from the cache and one retry happens with a freshly created player.
+        for (attempt in 1..2) {
+            val localCurrentPlayer = try {
+                preload(audioFileName)
+            } catch (e: Exception) {
+                // MediaPlayer creation or prepare() failed (IOException, IllegalStateException).
+                e.printStackTrace()
+                if (attempt == 2) {
+                    TtsSpeaker.speak(
+                        "Error loading audio file. Delete or record again: " + e.message)
                 }
+                continue
+            } ?: return false // The file is missing; retrying cannot help.
 
-            val errorCallback =
-                MediaPlayer.OnErrorListener { mp, what, extra ->
-                    // Implementation of some callback interface
-                    println("OnErrorListener: $what")
-                    TtsSpeaker.speak("playback error $what")
-                    continuation.resumeWithException(Exception("MediaPlayer Error is what = $what"))
-                    mediaPlayer.setOnCompletionListener(null)
-                    mediaPlayer.setOnErrorListener(null)
-                    true
-                }
-            mediaPlayer.setOnErrorListener(errorCallback)
-            mediaPlayer.setOnCompletionListener(callback)
-        }
+            val fileNeededToBeFreshlyLoaded = localCurrentPlayer != focusedPlayer
+            if (fileNeededToBeFreshlyLoaded) {
+                pauseFocusedPlayer()
+                focusedPlayer = localCurrentPlayer
+                localCurrentPlayer.hasCompletedPlaybackSinceBecomingPrimary = false
+            }
 
-        try {
-            awaitCompletion()
-            localCurrentPlayer.hasCompletedPlaybackSinceBecomingPrimary = true
-        } catch (e: Exception) {
-            // Android MediaPlayer Error -38 typically indicates an Invalid State Exception
-            // from the native multimedia framework. This happens if an operation (like start
-            // or seekTo) is called when the MediaPlayer isn't properly prepared, or if it
-            // has already encountered a fatal error. Catching it here stops the app from crashing.
-            println("AudioPlayer exception captured: type=${e.javaClass.name}, message=${e.message}")
-            e.printStackTrace()
-            return false
+            if (localCurrentPlayer.playAndAwaitCompletion()) {
+                localCurrentPlayer.hasCompletedPlaybackSinceBecomingPrimary = true
+                return fileNeededToBeFreshlyLoaded
+            }
+
+            if (focusedPlayer == localCurrentPlayer) {
+                focusedPlayer = null
+            }
+            // Eviction triggers entryRemoved, which releases the broken player.
+            fileToMediaPlayerCache.remove(localCurrentPlayer.fileName)
         }
-        return fileNeededToBeFreshlyLoaded
+        return false
     }
 
     fun pause() {
         wantsToPlay = false
+        pauseFocusedPlayer()
+    }
+
+    private fun pauseFocusedPlayer() {
         val player = focusedPlayer ?: return
-        if (player.mediaPlayer.isPlaying) {
-            player.mediaPlayer.pause()
+        if (player.isCleanedUp) return
+        try {
+            if (player.mediaPlayer.isPlaying) {
+                player.mediaPlayer.pause()
+            }
+        } catch (e: IllegalStateException) {
+            // The player was released or is in an error state; there is nothing to pause.
         }
     }
 

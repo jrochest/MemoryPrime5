@@ -333,9 +333,17 @@ class PracticeModeComposerManager @Inject constructor(
                         UnlockRecordButton(
                             modifier = buttonModifier,
                             onModeChange = {
-                                notePart.pendingRecorder?.stop()
-                                notePart.pendingRecorder?.deleteFile()
-                                notePart.pendingRecorder = null
+                                val pendingRecorder = notePart.pendingRecorder
+                                if (pendingRecorder != null) {
+                                    try {
+                                        pendingRecorder.stop()
+                                    } catch (e: Exception) {
+                                        // The recording is being discarded, so too-small or
+                                        // too-quiet failures don't matter here.
+                                    }
+                                    pendingRecorder.deleteFile()
+                                    notePart.pendingRecorder = null
+                                }
                                 onDisabledRecordMode()
                             },
                             modeDescription = "(Unlocked) - Double tap to disable",

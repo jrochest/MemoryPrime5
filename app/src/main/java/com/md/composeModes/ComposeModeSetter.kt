@@ -144,12 +144,17 @@ class ComposeModeSetter @Inject constructor(
                                     Text(text = "Loading decks...")
                                     return@Surface
                                 }
-                                val mode = if (decks.isEmpty()) {
-                                    // For the mode to deck chooser to ensure the user
+                                val requestedMode =
+                                    topModeFlowProvider.modeModel.collectAsState().value
+                                val mode = if (decks.isEmpty() && requestedMode != Mode.Settings) {
+                                    // Force the mode to deck chooser to ensure the user
                                     // is guided to a place where a deck can be added.
+                                    // Settings stays reachable so the encrypted backup
+                                    // password can be entered on a fresh install before
+                                    // restoring.
                                     Mode.DeckChooser
                                 } else {
-                                    topModeFlowProvider.modeModel.collectAsState().value
+                                    requestedMode
                                 }
                                 if (mode == Mode.Practice) {
                                     val interactionType =

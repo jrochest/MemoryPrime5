@@ -36,6 +36,10 @@ public class CategorySingleton {
 	}
 
 	public static int turnMilliSecondsIntoDaysSinceStart(long currentTimeMillis) {
+		// Intentional: the review day rolls over at a fixed UTC time (anchored to
+		// startInMillis, 11:00 GMT), not at local midnight. Do not "fix" this to be
+		// timezone-aware; existing last_rep/next_rep values in the database depend on
+		// this day numbering.
 		// m seconds since start
 		long secondsSinceStart = (currentTimeMillis - startInMillis) / 1000;
 

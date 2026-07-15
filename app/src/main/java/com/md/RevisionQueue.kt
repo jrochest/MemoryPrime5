@@ -86,8 +86,13 @@ class RevisionQueue
 
     suspend fun preload() {
         val preloadAble = notesToReview.getOrNull(1) ?: return
-        audioPlayer.preload(preloadAble.question)
-        audioPlayer.preload(preloadAble.answer)
+        try {
+            audioPlayer.preload(preloadAble.question)
+            audioPlayer.preload(preloadAble.answer)
+        } catch (e: Exception) {
+            // Preloading is best-effort; a corrupt file is reported when it is played.
+            e.printStackTrace()
+        }
     }
 }
 

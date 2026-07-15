@@ -33,16 +33,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.md.DbContants
 import com.md.DefaultDeckToAddNewNotesToSharedPreference
 import com.md.SpacedRepeaterActivity
+import com.md.audio.AudioCompatibilityScanner
 import com.md.modesetters.TtsSpeaker
 import com.md.viewmodel.TopModeFlowProvider
+import com.md.workers.BackupPasswordStore
 import com.md.workers.IncrementalBackupManager
 import com.md.workers.IncrementalBackupPreferences
 import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
 
 @ActivityScoped
@@ -65,6 +70,13 @@ class SettingsModeStateModel @Inject constructor() {
     val speedUpPlayback = MutableStateFlow(false)
 
     val increaseLoudness = MutableStateFlow(false)
+
+    /** Null when no scan has run; progress text while running; then the final report. */
+    val audioScanReport = MutableStateFlow<String?>(null)
+    val audioScanInProgress = MutableStateFlow(false)
+
+    val encryptedBackupPasswordSet = MutableStateFlow(false)
+    val encryptedBackupLocation = MutableStateFlow<String?>(null)
 }
 
 @ActivityScoped
@@ -113,6 +125,13 @@ class SettingsModeComposeManager @Inject constructor(
             prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_KEY_4, null)
         stateModel.backupLocationNickname4.value =
             prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_NICKNAME_KEY_4, null)
+
+        stateModel.encryptedBackupLocation.value =
+            prefFile.getString(IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY, null)
+        activity.lifecycleScope.launch(Dispatchers.IO) {
+            // Keystore-backed prefs are slow to open the first time; keep it off the UI thread.
+            stateModel.encryptedBackupPasswordSet.value = BackupPasswordStore.isPasswordSet(context)
+        }
     }
 
     @Composable
@@ -185,6 +204,149 @@ class SettingsModeComposeManager @Inject constructor(
 
             SpaceBetweenSettings()
             MicrophoneSetting()
+
+            SpaceBetweenSettings()
+            SectionHeading("Encrypted backup")
+            SpaceBetweenSettings()
+            EncryptedBackupSetting()
+
+            SpaceBetweenSettings()
+            SectionHeading("Audio diagnostics")
+            SpaceBetweenSettings()
+            AudioCompatibilityScanSetting()
+        }
+    }
+
+    @Composable
+    private fun EncryptedBackupSetting() {
+        val passwordSet = stateModel.encryptedBackupPasswordSet.collectAsState().value
+        Text(
+            text = if (passwordSet) {
+                "Password is set. Encrypted backup and restore are available in the More menu."
+            } else {
+                "No password set. Set one to enable the encrypted backup and restore menu options."
+            },
+            style = MaterialTheme.typography.labelLarge
+        )
+        Text(
+            text = "Remember this password! Encrypted backups cannot be restored without it, " +
+                    "and you must re-enter it here after reinstalling before restoring.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SpaceLabelAndValue()
+
+        var passwordInput by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        androidx.compose.material3.OutlinedTextField(
+            value = passwordInput,
+            onValueChange = { passwordInput = it },
+            label = { Text(if (passwordSet) "Change password" else "Set password") },
+            singleLine = true,
+            visualTransformation = if (showPassword) {
+                androidx.compose.ui.text.input.VisualTransformation.None
+            } else {
+                androidx.compose.ui.text.input.PasswordVisualTransformation()
+            },
+            trailingIcon = {
+                TextButton(onClick = { showPassword = !showPassword }) {
+                    Text(if (showPassword) "Hide" else "Show")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        SpaceLabelAndValue()
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Button(
+                enabled = passwordInput.isNotBlank(),
+                onClick = {
+                    val newPassword = passwordInput
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        val saved = BackupPasswordStore.setPassword(context, newPassword)
+                        stateModel.encryptedBackupPasswordSet.value = saved
+                        TtsSpeaker.speak(if (saved) "Password saved" else "Password save failed")
+                    }
+                    passwordInput = ""
+                }) {
+                Text(text = "Save password")
+            }
+            if (passwordSet) {
+                NTapButton(requiredTaps = 3, onNTap = {
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        BackupPasswordStore.clearPassword(context)
+                        stateModel.encryptedBackupPasswordSet.value = false
+                        TtsSpeaker.speak("Password cleared")
+                    }
+                }) {
+                    Text(
+                        text = "Triple Click to Clear password",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
+        SpaceBetweenSettings()
+        val encryptedLocation = stateModel.encryptedBackupLocation.collectAsState().value
+        Text(
+            text = if (encryptedLocation != null) {
+                "Encrypted backup location: $encryptedLocation"
+            } else {
+                "No encrypted backup location chosen. The Encrypted backup menu option " +
+                        "will ask for one the first time."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SpaceLabelAndValue()
+        androidx.compose.material3.FilledTonalButton(onClick = {
+            IncrementalBackupManager.openEncryptedBackupDir(activity)
+        }) {
+            Text(
+                text = "Choose encrypted backup location",
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+    }
+
+    @Composable
+    private fun AudioCompatibilityScanSetting() {
+        Text(
+            text = "Check recent recordings for playback compatibility (by codec)",
+            style = MaterialTheme.typography.labelLarge
+        )
+        SpaceLabelAndValue()
+        val scanInProgress = stateModel.audioScanInProgress.collectAsState().value
+        Button(
+            enabled = !scanInProgress,
+            onClick = {
+                stateModel.audioScanInProgress.value = true
+                stateModel.audioScanReport.value = "Scanning..."
+                activity.lifecycleScope.launch(Dispatchers.IO) {
+                    val report = try {
+                        AudioCompatibilityScanner.scan(
+                            audioMemoRoot = File(DbContants.getAudioLocation()),
+                            onProgress = { scanned, total ->
+                                stateModel.audioScanReport.value = "Scanning $scanned of $total..."
+                            }
+                        ).summary()
+                    } catch (e: Exception) {
+                        "Scan failed: ${e.message}"
+                    }
+                    stateModel.audioScanReport.value = report
+                    stateModel.audioScanInProgress.value = false
+                    TtsSpeaker.speak("Audio scan done")
+                }
+            }) {
+            Text(text = if (scanInProgress) "Scanning..." else "Scan recordings")
+        }
+        val report = stateModel.audioScanReport.collectAsState().value
+        if (report != null) {
+            SpaceLabelAndValue()
+            Text(
+                text = report,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 

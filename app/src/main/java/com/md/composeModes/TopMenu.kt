@@ -36,7 +36,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.md.FocusedQueueStateModel
 import com.md.RestoreFromIncrementalDirectoryManager
+import com.md.modesetters.TtsSpeaker
 import com.md.viewmodel.TopModeFlowProvider
+import com.md.workers.BackupPasswordStore
+import com.md.workers.IncrementalBackupManager
+import com.md.workers.IncrementalBackupPreferences
 
 @Composable
 fun TopMenu(
@@ -133,6 +137,31 @@ fun TopMenu(
                         DropdownMenuItem({ Text("Restore from incremental directory") }, onClick = {
                             RestoreFromIncrementalDirectoryManager.openZipFileDocument(activity)
                             showMenu = false
+                        })
+                        DropdownMenuItem({ Text("Encrypted backup") }, onClick = {
+                            showMenu = false
+                            if (!BackupPasswordStore.isPasswordSet(activity)) {
+                                TtsSpeaker.error(
+                                    "Set an encrypted backup password in settings first")
+                            } else if (IncrementalBackupPreferences
+                                    .getEncryptedBackupLocationFromPrefs(activity) == null) {
+                                // Persisting the location kicks off the backup from
+                                // onActivityResult.
+                                IncrementalBackupManager.openEncryptedBackupDir(activity)
+                            } else {
+                                IncrementalBackupManager.createAndWriteEncryptedZipBackup(
+                                    activity, activity.contentResolver)
+                            }
+                        })
+                        DropdownMenuItem({ Text("Restore encrypted") }, onClick = {
+                            showMenu = false
+                            if (!BackupPasswordStore.isPasswordSet(activity)) {
+                                TtsSpeaker.error(
+                                    "Set the encrypted backup password in settings first")
+                            } else {
+                                RestoreFromIncrementalDirectoryManager
+                                    .openEncryptedZipDirectory(activity)
+                            }
                         })
                     }
                 },

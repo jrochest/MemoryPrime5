@@ -83,6 +83,11 @@ dependencies {
     // Kotlin + coroutines
     implementation "androidx.work:work-runtime-ktx:2.9.0"
 
+    // AES-256 encrypted zips for the encrypted backup/restore options.
+    implementation 'net.lingala.zip4j:zip4j:2.11.5'
+    // EncryptedSharedPreferences for storing the backup password at rest.
+    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
+
     // Vosk STT engine
     // TODO: Upgrade Vosk when a 16KB page-aligned version is released (needs NDK r28+)
     // to resolve Android 15 compatibility warnings before the Nov 1, 2025 Google Play deadline.
