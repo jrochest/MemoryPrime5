@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(adb *)",
+      "Bash(xargs -I{} echo {})",
+      "Bash(./gradlew :app:assembleDebug -q)",
+      "Bash(echo \"BUILD_EXIT=$?\")"
+    ]
+  }
+}

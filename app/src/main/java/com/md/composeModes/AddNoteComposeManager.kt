@@ -1,6 +1,7 @@
 package com.md.composeModes
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -192,9 +193,18 @@ fun AudioRecordForPart(
             colors = MediumImportanceButtonColor(),
             onClick = {
                 if (notePart.pendingRecorder == null) {
-                    notePart.pendingRecorder = audioRecorderProvider.get().apply { start() }
+                    val newRecorder = audioRecorderProvider.get()
+                    newRecorder.start()
+                    Log.d("AddNoteComposeManager", "record tap: started=${newRecorder.isRecording} for ${notePart.name}")
+                    // start() reports failure by leaving isRecording false (and toasts why);
+                    // don't flip to the "stop recording" UI over a recorder that never started.
+                    if (newRecorder.isRecording) {
+                        notePart.pendingRecorder = newRecorder
+                        isRecording.value = true
+                    }
+                } else {
+                    isRecording.value = true
                 }
-                isRecording.value = true
             }) {
             RecorderButtonText(
                 text =
@@ -221,21 +231,24 @@ fun AudioRecordForPart(
                     try {
                         recorder.stop()
                         if (recorder.isRecorded) {
-                            val oldRecording = notePart.savableRecorder
-                            if (oldRecording != null) {
-                                oldRecording.stop()
-                                oldRecording.deleteFile()
-                            }
+                            Log.d("AddNoteComposeManager", "stop tap: recorded ok for ${notePart.name}")
+                            // The old savable recorder is already stopped and released
+                            // (that's how it became savable) — calling stop() again threw
+                            // IllegalStateException and surfaced a bogus error toast.
+                            notePart.savableRecorder?.deleteFile()
                             notePart.savableRecorder = recorder
                         } else {
+                            Log.d("AddNoteComposeManager", "stop tap: isRecorded false for ${notePart.name}")
                             TtsSpeaker.speak("Recording failed")
                             handleFailedPendingRecording()
                         }
                         notePart.pendingRecorder = null
                     } catch (e: RecordingTooSmallException) {
+                        Log.d("AddNoteComposeManager", "stop tap: too small for ${notePart.name}")
                         TtsSpeaker.speak("Recording too short")
                         handleFailedPendingRecording()
                     }  catch (e: RecordingTooQuiet) {
+                        Log.d("AddNoteComposeManager", "stop tap: too quiet for ${notePart.name}")
                         TtsSpeaker.speak("Recording too quiet")
                         handleFailedPendingRecording()
                     }

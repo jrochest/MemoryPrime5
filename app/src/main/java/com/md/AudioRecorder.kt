@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Environment
+import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import com.md.AudioPlayer.Companion.sanitizePath
 import com.md.composeModes.SettingsModeStateModel
@@ -58,18 +59,26 @@ class AudioRecorder @Inject constructor(
      */
     @Throws(java.lang.Exception::class)
     fun stop() {
+        // Null after use so a second stop() is a harmless no-op. Stopping an
+        // already-released MediaRecorder throws IllegalStateException, which this method
+        // would misread as a failed recording and delete the (good) file.
+        val localRecorder = recorder ?: run {
+            Log.w(TAG, "stop() called but recorder already stopped and released.")
+            return
+        }
+        recorder = null
         var stopFailed = false
         try {
             isRecording = false
-            recorder!!.stop()
+            localRecorder.stop()
         } catch (e: Exception) {
             // MediaRecorder.stop() throwing means no valid audio data was captured; the MP4
             // moov atom was never written, so any file on disk is unplayable.
             stopFailed = true
-            print("Error during stop and release$e")
+            Log.e(TAG, "Error during stop and release", e)
         } finally {
             try {
-                recorder!!.release()
+                localRecorder.release()
                 val audioFileExists = File(path)
                 if (stopFailed) {
                     audioFileExists.delete()
@@ -78,10 +87,12 @@ class AudioRecorder @Inject constructor(
                     audioFileExists.delete()
                 }
             } catch (e: Exception) {
-                print("Removed in finally$e")
+                Log.e(TAG, "Removed in finally", e)
             }
         }
         val audioFileExists = File(path)
+        Log.d(TAG, "stop(): stopFailed=$stopFailed exists=${audioFileExists.exists()} " +
+                "length=${audioFileExists.length()} maxRecordingAmplitude=$maxRecordingAmplitude")
         if (!audioFileExists.exists()) {
             ToastSingleton.getInstance().error(path + " does not exist!")
         } else if (audioFileExists.length() < 4000) {
@@ -132,6 +143,7 @@ class AudioRecorder @Inject constructor(
      * Starts a new recording.
      */
     private fun start(isRetry: Boolean) {
+        Log.d(TAG, "start(isRetry=$isRetry) path=$path")
 
         // Try write without checking if dir exists. Correct thing upon error.
         try {
@@ -166,6 +178,16 @@ class AudioRecorder @Inject constructor(
                 }
             }
         } catch (e: Exception) {
+            Log.e(TAG, "Error during start (isRetry=$isRetry)", e)
+            // Release immediately: an unreleased MediaRecorder here holds onto the mic,
+            // which was leaving every later recording attempt stuck failing the same way.
+            try {
+                recorder?.release()
+            } catch (releaseException: Exception) {
+                Log.e(TAG, "Error releasing after failed start", releaseException)
+            }
+            recorder = null
+
             val state = Environment.getExternalStorageState()
             if (state != Environment.MEDIA_MOUNTED) {
                 error("SD Card is not mounted.  It is $state")
@@ -176,8 +198,12 @@ class AudioRecorder @Inject constructor(
                 error("Path to file could not be created.")
             }
             if (!isRetry) {
-                // Retry once after directory creation.
+                // Retry once after directory creation. A released mic can take a moment to
+                // become available again, so give it a brief head start before retrying.
+                Thread.sleep(200)
                 start(true)
+            } else {
+                error("Could not start recording: $e")
             }
         }
     }
@@ -187,6 +213,7 @@ class AudioRecorder @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "AudioRecorder"
         private val sessionSuffixTwoDigitNumber = createSuffix()
         private val sessionSuffixTwoDigitNumberWithExtension = sessionSuffixTwoDigitNumber + ".m4a"
         private fun createSuffix(): String {
