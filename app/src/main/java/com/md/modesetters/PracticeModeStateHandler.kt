@@ -419,6 +419,7 @@ class PracticeModeStateHandler @Inject constructor(
     private fun undoFromQuestionToAnswerMode() {
         if (lastNoteList.isEmpty()) {
             TtsSpeaker.speak("Nothing to undo")
+            return
         }
         val currentNote = lastNoteList.removeLast()
         currentNotePartManager.changeCurrentNotePart(currentNote, partIsAnswer = true)

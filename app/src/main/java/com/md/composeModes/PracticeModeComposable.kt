@@ -5,7 +5,9 @@ import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,6 +16,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.FilledTonalButton
@@ -229,50 +236,61 @@ class PracticeModeComposerManager @Inject constructor(
 
             when (practiceMode) {
                 PracticeMode.Practicing -> {
-                    MiddlePracticeButton(
-                        largeButtonModifier, onMiddleButtonTapInPracticeMode,
-                        colors = modeColor
-                    ) {
-                        showRepState()
-                        
-                        var showTapCounts by remember { mutableStateOf(false) }
-                        val isAnswer = notePart.partIsAnswer
-                        val currentNote = currentNotePartManager.noteStateFlow.collectAsState().value?.currentNote
-                        val transcription = if (isAnswer) currentNote?.answerTranscript else currentNote?.questionTranscript
+                    var showTapCounts by remember { mutableStateOf(false) }
 
-                        Text(
-                            text = if (isAnswer) "Answer" else "Question",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        
-                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
-
-                        if (showTapCounts) {
-                            Text(
-                                text = LARGE_TAP_AREA_LABEL,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            if (!transcription.isNullOrBlank()) {
-                                Text(
-                                    text = transcription,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                        
-                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
-
-                        androidx.compose.material3.TextButton(
-                            onClick = { showTapCounts = !showTapCounts },
-                            modifier = Modifier.padding(bottom = 8.dp)
+                    Box(modifier = largeButtonModifier) {
+                        MiddlePracticeButton(
+                            Modifier.fillMaxSize(), onMiddleButtonTapInPracticeMode,
+                            colors = modeColor
                         ) {
-                            Text(if (showTapCounts) "Show Transcription" else "Show Tap Counts Key")
+                            showRepState()
+
+                            val isAnswer = notePart.partIsAnswer
+                            val currentNote = currentNotePartManager.noteStateFlow.collectAsState().value?.currentNote
+                            val transcription = if (isAnswer) currentNote?.answerTranscript else currentNote?.questionTranscript
+
+                            Text(
+                                text = if (isAnswer) "Answer" else "Question",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+
+                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+
+                            if (showTapCounts) {
+                                Text(
+                                    text = LARGE_TAP_AREA_LABEL,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                if (!transcription.isNullOrBlank()) {
+                                    Text(
+                                        text = transcription,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+
+                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                        }
+
+                        // Info icon in top-right corner
+                        IconButton(
+                            onClick = { showTapCounts = !showTapCounts },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = if (showTapCounts) "Hide tap counts" else "Show tap counts",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -359,27 +377,52 @@ class PracticeModeComposerManager @Inject constructor(
                     }
                 }
 
-                // MIDDLE BUTTON (POSTPONE)
+                // MIDDLE BUTTONS (BACK + POSTPONE) stacked vertically
                 when (practiceMode) {
                     PracticeMode.Practicing -> {
-                        NTapButton(
-                            modifier = buttonModifier,
-                            onNTap = {
-                                // "postpone pending" => double tap to postpone the current note
-                                stateModel.postponeNote(shouldQueue = true)
-                            },
-                            colors = ButtonStyles.MediumImportanceButtonColor()
+                        Column(
+                            modifier = bottomButtonModifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "Postpone",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = "Double tap to postpone",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    textAlign = TextAlign.Center
-                                )
+                            // BACK button (top)
+                            NTapButton(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                onNTap = {
+                                    stateModel.undo()
+                                },
+                                colors = ButtonStyles.MediumImportanceButtonColor()
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "Back",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "Double tap to undo",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                            // POSTPONE button (bottom)
+                            NTapButton(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                onNTap = {
+                                    stateModel.postponeNote(shouldQueue = true)
+                                },
+                                colors = ButtonStyles.MediumImportanceButtonColor()
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "Postpone",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "Double tap to postpone",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
@@ -490,11 +533,13 @@ class PracticeModeComposerManager @Inject constructor(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "Delete",
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center
                 )
                 Text(
                     text = if (mode == PracticeMode.Deleting) "Double tap for delete mode" else "Double tap to delete!",
-                    style = MaterialTheme.typography.labelSmall
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -507,7 +552,7 @@ private fun MiddlePracticeButton(
     modifier: Modifier,
     onMiddleButtonTap: () -> Unit,
     colors: ButtonColors = ButtonStyles.MediumImportanceButtonColor(),
-    content: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     FilledTonalButton(
         modifier = modifier,
