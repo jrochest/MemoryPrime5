@@ -4,7 +4,8 @@
       "Bash(adb *)",
       "Bash(xargs -I{} echo {})",
       "Bash(./gradlew :app:assembleDebug -q)",
-      "Bash(echo \"BUILD_EXIT=$?\")"
+      "Bash(echo \"BUILD_EXIT=$?\")",
+      "Bash(./gradlew compileDebugKotlin)"
     ]
   }
 }

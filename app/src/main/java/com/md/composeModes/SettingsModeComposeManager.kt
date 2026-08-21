@@ -54,16 +54,9 @@ import javax.inject.Inject
 class SettingsModeStateModel @Inject constructor() {
     val enableLookAhead = MutableStateFlow(false)
     val backupLocationName1 = MutableStateFlow<String?>(null)
-    val backupLocationNickname1 = MutableStateFlow<String?>(null)
-
     val backupLocationName2 = MutableStateFlow<String?>(null)
-    val backupLocationNickname2 = MutableStateFlow<String?>(null)
-
     val backupLocationName3 = MutableStateFlow<String?>(null)
-    val backupLocationNickname3 = MutableStateFlow<String?>(null)
-
     val backupLocationName4 = MutableStateFlow<String?>(null)
-    val backupLocationNickname4 = MutableStateFlow<String?>(null)
 
     val preferredMic = MutableStateFlow<AudioDeviceInfo?>(null)
 
@@ -76,7 +69,11 @@ class SettingsModeStateModel @Inject constructor() {
     val audioScanInProgress = MutableStateFlow(false)
 
     val encryptedBackupPasswordSet = MutableStateFlow(false)
-    val encryptedBackupLocation = MutableStateFlow<String?>(null)
+    val encryptedBackupLocation1 = MutableStateFlow<String?>(null)
+    val encryptedBackupLocation2 = MutableStateFlow<String?>(null)
+    val encryptedBackupLocation3 = MutableStateFlow<String?>(null)
+    val encryptedBackupLocation4 = MutableStateFlow<String?>(null)
+    val encryptedBackupLocation5 = MutableStateFlow<String?>(null)
 }
 
 @ActivityScoped
@@ -108,26 +105,23 @@ class SettingsModeComposeManager @Inject constructor(
         )
         stateModel.backupLocationName1.value =
             prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_KEY_1, null)
-        stateModel.backupLocationNickname1.value =
-            prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_NICKNAME_KEY_1, null)
-
         stateModel.backupLocationName2.value =
             prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_KEY_2, null)
-        stateModel.backupLocationNickname2.value =
-            prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_NICKNAME_KEY_2, null)
-
         stateModel.backupLocationName3.value =
             prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_KEY_3, null)
-        stateModel.backupLocationNickname3.value =
-            prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_NICKNAME_KEY_3, null)
-
         stateModel.backupLocationName4.value =
             prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_KEY_4, null)
-        stateModel.backupLocationNickname4.value =
-            prefFile.getString(IncrementalBackupPreferences.BACKUP_LOCATION_NICKNAME_KEY_4, null)
 
-        stateModel.encryptedBackupLocation.value =
+        stateModel.encryptedBackupLocation1.value =
             prefFile.getString(IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY, null)
+        stateModel.encryptedBackupLocation2.value =
+            prefFile.getString(IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY_2, null)
+        stateModel.encryptedBackupLocation3.value =
+            prefFile.getString(IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY_3, null)
+        stateModel.encryptedBackupLocation4.value =
+            prefFile.getString(IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY_4, null)
+        stateModel.encryptedBackupLocation5.value =
+            prefFile.getString(IncrementalBackupPreferences.ENCRYPTED_BACKUP_LOCATION_KEY_5, null)
         activity.lifecycleScope.launch(Dispatchers.IO) {
             // Keystore-backed prefs are slow to open the first time; keep it off the UI thread.
             stateModel.encryptedBackupPasswordSet.value = BackupPasswordStore.isPasswordSet(context)
@@ -178,10 +172,10 @@ class SettingsModeComposeManager @Inject constructor(
             SectionHeading("Incremental backup locations")
             SpaceBetweenSettings()
 
-            BackLocationForIndex(IncrementalBackupPreferences.location1, { stateModel.backupLocationName1 }, { stateModel.backupLocationNickname1 })
-            BackLocationForIndex(IncrementalBackupPreferences.location2, { stateModel.backupLocationName2 }, { stateModel.backupLocationNickname2 })
-            BackLocationForIndex(IncrementalBackupPreferences.location3, { stateModel.backupLocationName3 }, { stateModel.backupLocationNickname3 })
-            BackLocationForIndex(IncrementalBackupPreferences.location4, { stateModel.backupLocationName4 }, { stateModel.backupLocationNickname4 })
+            BackLocationForIndex(IncrementalBackupPreferences.location1) { stateModel.backupLocationName1 }
+            BackLocationForIndex(IncrementalBackupPreferences.location2) { stateModel.backupLocationName2 }
+            BackLocationForIndex(IncrementalBackupPreferences.location3) { stateModel.backupLocationName3 }
+            BackLocationForIndex(IncrementalBackupPreferences.location4) { stateModel.backupLocationName4 }
 
             SpaceBetweenSettings()
             SectionHeading("Default deck")
@@ -287,25 +281,80 @@ class SettingsModeComposeManager @Inject constructor(
         }
 
         SpaceBetweenSettings()
-        val encryptedLocation = stateModel.encryptedBackupLocation.collectAsState().value
-        Text(
-            text = if (encryptedLocation != null) {
-                "Encrypted backup location: $encryptedLocation"
-            } else {
-                "No encrypted backup location chosen. The Encrypted backup menu option " +
-                        "will ask for one the first time."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+
+        // Show all 5 encrypted backup location slots.
+        val encryptedLocationFlows = listOf(
+            IncrementalBackupPreferences.encryptedLocation1 to stateModel.encryptedBackupLocation1,
+            IncrementalBackupPreferences.encryptedLocation2 to stateModel.encryptedBackupLocation2,
+            IncrementalBackupPreferences.encryptedLocation3 to stateModel.encryptedBackupLocation3,
+            IncrementalBackupPreferences.encryptedLocation4 to stateModel.encryptedBackupLocation4,
+            IncrementalBackupPreferences.encryptedLocation5 to stateModel.encryptedBackupLocation5,
         )
-        SpaceLabelAndValue()
-        androidx.compose.material3.FilledTonalButton(onClick = {
-            IncrementalBackupManager.openEncryptedBackupDir(activity)
-        }) {
-            Text(
-                text = "Choose encrypted backup location",
-                style = MaterialTheme.typography.labelMedium
-            )
+        for ((loc, flow) in encryptedLocationFlows) {
+            EncryptedBackupLocationCard(loc, flow)
+        }
+    }
+
+    @Composable
+    private fun EncryptedBackupLocationCard(
+        location: IncrementalBackupPreferences.EncryptedBackupLocation,
+        locationFlow: MutableStateFlow<String?>
+    ) {
+        val locationValue = locationFlow.collectAsState().value
+        androidx.compose.material3.ElevatedCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(text = location.labelForUi, style = MaterialTheme.typography.titleMedium)
+
+                if (locationValue != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = IncrementalBackupPreferences.displayName(locationValue),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "No location configured.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    androidx.compose.material3.FilledTonalButton(onClick = {
+                        IncrementalBackupManager.openEncryptedBackupDir(activity, location.requestCode)
+                    }) {
+                        Text(
+                            text = if (locationValue != null) "Change location" else "Choose location",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    if (locationValue != null) {
+                        NTapButton(requiredTaps = 3, onNTap = {
+                            val prefFile = context.getSharedPreferences(
+                                IncrementalBackupPreferences.BACKUP_LOCATION_FILE,
+                                Context.MODE_PRIVATE
+                            )
+                            prefFile.edit()
+                                .remove(location.locationKey)
+                                .apply()
+                            updateStateModel()
+                        }) {
+                            Text(
+                                text = "Triple Click to Clear",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -453,13 +502,9 @@ class SettingsModeComposeManager @Inject constructor(
     @Composable
     private fun BackLocationForIndex(
         location: IncrementalBackupPreferences.BackupLocation,
-        flowWithPreferencesValue: () -> MutableStateFlow<String?>,
-        flowWithNicknameValue: () -> MutableStateFlow<String?>
+        flowWithPreferencesValue: () -> MutableStateFlow<String?>
     ) {
         val backupLocation = flowWithPreferencesValue().collectAsState().value
-        val nickname = flowWithNicknameValue().collectAsState().value ?: ""
-        var isEditingNickname by remember(nickname) { mutableStateOf(nickname.isEmpty()) }
-        var nicknameInputValue by remember(nickname) { mutableStateOf(nickname) }
 
         androidx.compose.material3.ElevatedCard(
             modifier = Modifier
@@ -468,46 +513,11 @@ class SettingsModeComposeManager @Inject constructor(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(text = location.labelForUi, style = MaterialTheme.typography.titleMedium)
-                
+
                 if (backupLocation != null) {
-                    androidx.compose.material3.OutlinedTextField(
-                        value = nicknameInputValue,
-                        onValueChange = { nicknameInputValue = it },
-                        readOnly = !isEditingNickname,
-                        label = { Text("Backup Nickname") },
-                        placeholder = { Text("e.g. SanDisk Extreme SSD") },
-                        trailingIcon = {
-                            IconButton(onClick = {
-                                if (isEditingNickname) {
-                                    // Save
-                                    val prefFile = context.getSharedPreferences(
-                                        IncrementalBackupPreferences.BACKUP_LOCATION_FILE,
-                                        Context.MODE_PRIVATE
-                                    )
-                                    prefFile.edit()
-                                        .putString(location.nicknameKey, nicknameInputValue)
-                                        .apply()
-                                    updateStateModel()
-                                    isEditingNickname = false
-                                } else {
-                                    // Edit
-                                    isEditingNickname = true
-                                }
-                            }) {
-                                Icon(
-                                    imageVector = if (isEditingNickname) Icons.Default.Check else Icons.Default.Edit,
-                                    contentDescription = if (isEditingNickname) "Save Nickname" else "Edit Nickname"
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        singleLine = true
-                    )
                     SpaceLabelAndValue()
                     Text(
-                        text = "Path: $backupLocation", 
+                        text = IncrementalBackupPreferences.displayName(backupLocation),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -539,7 +549,6 @@ class SettingsModeComposeManager @Inject constructor(
                             )
                             prefFile.edit()
                                 .remove(IncrementalBackupPreferences.requestCodeToKey[location.requestCode])
-                                .remove(location.nicknameKey)
                                 .apply()
                             updateStateModel()
                         }) {

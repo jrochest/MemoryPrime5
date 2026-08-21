@@ -253,8 +253,8 @@ class SpacedRepeaterActivity
 
         if (requestCode == RestoreFromIncrementalDirectoryManager.REQUEST_CODE && RestoreFromIncrementalDirectoryManager.restoreFromZip(this, data, requestCode, contentResolver)) return
 
-        if (requestCode == IncrementalBackupPreferences.REQUEST_CODE_FOR_ENCRYPTED_LOCATION &&
-            IncrementalBackupManager.setEncryptedBackupLocation(this, data)) {
+        if (IncrementalBackupPreferences.encryptedRequestCodeToKey.containsKey(requestCode) &&
+            IncrementalBackupManager.setEncryptedBackupLocation(this, data, requestCode)) {
             settingsModeComposeManager.get().updateStateModel()
             // The user picked the location as part of starting an encrypted backup; run it.
             IncrementalBackupManager.createAndWriteEncryptedZipBackup(this, contentResolver)

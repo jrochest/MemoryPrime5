@@ -144,8 +144,9 @@ fun TopMenu(
                                 TtsSpeaker.error(
                                     "Set an encrypted backup password in settings first")
                             } else if (IncrementalBackupPreferences
-                                    .getEncryptedBackupLocationFromPrefs(activity) == null) {
-                                // Persisting the location kicks off the backup from
+                                    .getEncryptedBackupLocationsFromPrefs(activity).isEmpty()) {
+                                // No encrypted locations configured at all — open the picker
+                                // for the first slot. Persisting kicks off the backup from
                                 // onActivityResult.
                                 IncrementalBackupManager.openEncryptedBackupDir(activity)
                             } else {
