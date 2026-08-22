@@ -17,6 +17,7 @@ import com.md.workers.IncrementalBackupManager
 import com.md.workers.IncrementalBackupPreferences
 import com.md.composeModes.ComposeModeSetter
 import com.md.composeModes.CurrentNotePartManager
+import com.md.composeModes.Mode
 import com.md.composeModes.SettingsModeComposeManager
 import com.md.eventHandler.RemoteInputDeviceManager
 import com.md.viewmodel.TopModeFlowProvider
@@ -256,8 +257,11 @@ class SpacedRepeaterActivity
         if (IncrementalBackupPreferences.encryptedRequestCodeToKey.containsKey(requestCode) &&
             IncrementalBackupManager.setEncryptedBackupLocation(this, data, requestCode)) {
             settingsModeComposeManager.get().updateStateModel()
-            // The user picked the location as part of starting an encrypted backup; run it.
-            IncrementalBackupManager.createAndWriteEncryptedZipBackup(this, contentResolver)
+            // Only run a backup when the picker was opened to start one. Choosing a
+            // location in Settings should just save it and stay put.
+            if (IncrementalBackupManager.consumeStartBackupAfterLocationPick()) {
+                topModeFlowProvider.modeModel.value = Mode.EncryptedBackup
+            }
             return
         }
 

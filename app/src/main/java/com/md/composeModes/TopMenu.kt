@@ -148,10 +148,10 @@ fun TopMenu(
                                 // No encrypted locations configured at all — open the picker
                                 // for the first slot. Persisting kicks off the backup from
                                 // onActivityResult.
-                                IncrementalBackupManager.openEncryptedBackupDir(activity)
+                                IncrementalBackupManager.openEncryptedBackupDir(
+                                    activity, startBackupAfterPick = true)
                             } else {
-                                IncrementalBackupManager.createAndWriteEncryptedZipBackup(
-                                    activity, activity.contentResolver)
+                                topModeFlowProvider.modeModel.value = Mode.EncryptedBackup
                             }
                         })
                         DropdownMenuItem({ Text("Restore encrypted") }, onClick = {

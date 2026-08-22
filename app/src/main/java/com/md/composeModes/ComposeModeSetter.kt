@@ -52,6 +52,7 @@ enum class Mode {
     Settings,
     Restore,
     Backup,
+    EncryptedBackup,
     Search,
     HighFidelityModel,
     TranscriptionStats,
@@ -192,7 +193,8 @@ class ComposeModeSetter @Inject constructor(
                                             addNoteComposeManager.compose()
                                         }
 
-                                        Mode.Backup -> {
+                                        // Both backup kinds share one progress page.
+                                        Mode.Backup, Mode.EncryptedBackup -> {
                                             backupModeComposeManager.compose()
                                         }
 

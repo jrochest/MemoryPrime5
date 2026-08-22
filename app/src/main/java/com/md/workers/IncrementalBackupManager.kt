@@ -25,6 +25,16 @@ import java.util.zip.ZipInputStream
 
 object IncrementalBackupManager {
     private const val TAG = "IncrementalBackup"
+    private const val DATABASE_NAME = "database.zip"
+
+    // These must keep the .zip extension. SAF providers rewrite a display name whose
+    // extension doesn't match the requested MIME type, so asking for "database.zip.tmp"
+    // as application/zip yields "database.zip.tmp.zip" instead.
+    private const val DATABASE_LAST_NAME = "database.last.zip"
+    private const val DATABASE_TMP_NAME = "database.tmp.zip"
+
+    /** Pre-existing backups used this name for the rotated-aside copy. */
+    private const val LEGACY_DATABASE_LAST_NAME = "database.zip.last"
     @OptIn(ExperimentalCoroutinesApi::class)
     private val encryptedZipDispatcher = Dispatchers.IO.limitedParallelism(2)
 
@@ -61,7 +71,25 @@ object IncrementalBackupManager {
         }
     }
 
-    fun openEncryptedBackupDir(activity: Activity, requestCode: Int = IncrementalBackupPreferences.REQUEST_CODE_FOR_ENCRYPTED_LOCATION) {
+    /**
+     * Set when the directory picker was opened as the first step of starting a backup,
+     * so picking a location from Settings doesn't kick off a full multi-location run.
+     */
+    private var startBackupAfterLocationPick = false
+
+    /** Reads and clears the "start a backup once a location is picked" intent. */
+    fun consumeStartBackupAfterLocationPick(): Boolean {
+        val shouldStart = startBackupAfterLocationPick
+        startBackupAfterLocationPick = false
+        return shouldStart
+    }
+
+    fun openEncryptedBackupDir(
+        activity: Activity,
+        requestCode: Int = IncrementalBackupPreferences.REQUEST_CODE_FOR_ENCRYPTED_LOCATION,
+        startBackupAfterPick: Boolean = false
+    ) {
+        startBackupAfterLocationPick = startBackupAfterPick
         TtsSpeaker.speak(
             "Create a new directory where encrypted backup files should be" +
                     " written. Then click allow to grant this app access."
@@ -99,17 +127,20 @@ object IncrementalBackupManager {
     fun createAndWriteEncryptedZipBackup(
         context: Context,
         contentResolver: ContentResolver,
-        onFinished: ((Boolean) -> Unit)? = null
+        onFinished: ((Boolean) -> Unit)? = null,
+        backupModeStateModel: BackupModeStateModel? = null
     ) {
         val password = BackupPasswordStore.getPassword(context)
         if (password == null) {
             TtsSpeaker.error("Set an encrypted backup password in settings first")
+            failBeforeStarting(backupModeStateModel, "No encrypted backup password set.")
             onFinished?.invoke(false)
             return
         }
         val encryptedLocations = IncrementalBackupPreferences.getEncryptedBackupLocationsFromPrefs(context)
         if (encryptedLocations.isEmpty()) {
             TtsSpeaker.error("No encrypted backup location configured")
+            failBeforeStarting(backupModeStateModel, "No encrypted backup location configured.")
             onFinished?.invoke(false)
             return
         }
@@ -119,8 +150,22 @@ object IncrementalBackupManager {
             // We still pass runExtraValidation=true so the validation codepath is reachable,
             // but the manifest-aware logic will skip full decryption for known-good zips.
             runExtraValidation = true, onFinished = onFinished,
-            backupModeStateModel = null, password = password
+            backupModeStateModel = backupModeStateModel, password = password
         )
+    }
+
+    /**
+     * Reports a failure that happens before any zipping starts. Clearing
+     * [BackupModeStateModel.backupInProgress] matters: the progress page would otherwise
+     * sit on "in progress" forever, and the flag also gates re-entering the mode.
+     */
+    private fun failBeforeStarting(
+        backupModeStateModel: BackupModeStateModel?,
+        message: String
+    ) {
+        backupModeStateModel?.errorMessage?.value = message
+        backupModeStateModel?.summary?.value = "\nBackup failed!\n"
+        backupModeStateModel?.backupInProgress?.value = false
     }
 
     fun createAndWriteZipBackToNewLocation(
@@ -197,8 +242,11 @@ object IncrementalBackupManager {
         val validBackupUris = backupUrisFromPrefs.filter { uriMapEntry ->
             try {
                 if (DocumentFile.fromTreeUri(context, uriMapEntry.value)?.isDirectory == true) {
-                    TtsSpeaker.speak("Backup needed for: " + (uriMapEntry.value.lastPathSegment))
-                    backupModeStateModel?.summary?.value = "Backup needed for: " + (uriMapEntry.value.lastPathSegment)
+                    val readableName =
+                        IncrementalBackupPreferences.displayName(uriMapEntry.value.toString())
+                    // Speak just the folder; the full path is only worth showing on screen.
+                    TtsSpeaker.speak("Backup needed for: " + readableName.substringAfterLast('/'))
+                    backupModeStateModel?.summary?.value = "Backing up to: $readableName"
                     return@filter true
                 }
             } catch (e: FileNotFoundException) {
@@ -322,19 +370,14 @@ object IncrementalBackupManager {
                     continue
                 }
 
-                val oldOldDatabaseFile = backupRoot.findFile("database.zip.last")
-                if (oldOldDatabaseFile?.exists() == true) {
-                    oldOldDatabaseFile.delete()
-                }
-
-                val oldDatabaseFile = backupRoot.findFile("database.zip")
-                if (oldDatabaseFile?.exists() == true) {
-                    oldDatabaseFile.renameTo("database.zip.last")
-                }
-
+                // Write the database under a temporary name and only swap it into place
+                // once it is complete, so the destination always keeps a usable
+                // database.zip even if this write fails partway.
                 var databaseZip: DocumentFile? = null
                 for (attempt in 1..3) {
-                    databaseZip = backupRoot.createFile("application/zip", "database.zip")
+                    databaseZip = createFileWithExactName(
+                        backupRoot, "application/zip", DATABASE_TMP_NAME
+                    )
                     if (databaseZip == null) {
                         TtsSpeaker.error("Database backup create failed. Try $attempt")
                     } else {
@@ -347,24 +390,41 @@ object IncrementalBackupManager {
                     continue
                 }
 
+                var databaseWritten = false
                 contentResolver.openFileDescriptor(databaseZip.uri, "w")!!.use {
                     val descriptor = it.fileDescriptor
                     if (descriptor == null) {
                         TtsSpeaker.error("Database zipping failed for missing file " + uriMapping.key)
                     } else {
                         val output = FileOutputStream(descriptor)
-                        println("zipping database $databaseFilesToZip")
-                        if (MemPrimeManager.zip(databaseFilesToZip, dirsToZip, output, password)) {
-                            println("Backed up database successful")
-                        } else {
+                        Log.i(TAG, "zipping database $databaseFilesToZip")
+                        databaseWritten =
+                            MemPrimeManager.zip(databaseFilesToZip, dirsToZip, output, password)
+                        if (!databaseWritten) {
                             TtsSpeaker.error("Database zipping failed for " + uriMapping.key)
                         }
                     }
                 }
 
-                // Now delete
-                if (oldDatabaseFile?.exists() == true) {
-                    oldDatabaseFile.delete()
+                if (databaseWritten) {
+                    // Rotate the previous copy aside, then move the new one into place.
+                    backupRoot.findFile(DATABASE_LAST_NAME)?.delete()
+                    backupRoot.findFile(LEGACY_DATABASE_LAST_NAME)?.delete()
+                    val previousDatabase = backupRoot.findFile(DATABASE_NAME)
+                    if (previousDatabase != null && !previousDatabase.renameTo(DATABASE_LAST_NAME)) {
+                        // Couldn't keep the old copy; clear the name so the new file
+                        // can take it rather than landing beside it as a duplicate.
+                        deleteVerified(backupRoot, DATABASE_NAME)
+                    }
+                    if (databaseZip.renameTo(DATABASE_NAME)) {
+                        Log.i(TAG, "Backed up database successful")
+                    } else {
+                        Log.e(TAG, "could not rename $DATABASE_TMP_NAME to $DATABASE_NAME")
+                        TtsSpeaker.error("Database backup rename failed for " + uriMapping.key)
+                    }
+                } else {
+                    // Leave the existing database.zip untouched.
+                    databaseZip.delete()
                 }
 
                 // Load the local manifest for this backup location (encrypted backups only).
@@ -402,10 +462,12 @@ object IncrementalBackupManager {
                         }
 
                         return@async withContext(zipDispatcher) {
-                        // Create the specific audio directory's zip.
+                        // Create the specific audio directory's zip, replacing any previous
+                        // copy outright — never alongside it under a uniquified name.
                         val dirZip =
-                                backupRoot.createFile("application/zip", "$dirName.zip")
+                                createFileWithExactName(backupRoot, "application/zip", "$dirName.zip")
                         if (dirZip == null) {
+                            manifest?.removeEntry(dirName)
                             TtsSpeaker.error("Couldn't create audio backup file $dirName")
                         } else {
                             var successfullyWroteZip = false
@@ -431,12 +493,13 @@ object IncrementalBackupManager {
                                 // trustworthy. A crash before this point leaves no manifest
                                 // entry, and the next run validates the partial zip.
                                 if (manifest != null) {
-                                    val zipDoc = backupRoot.findFile("$dirName.zip")
+                                    // Read the timestamp from the document we just wrote.
+                                    // Re-finding it by name could return a stale namesake.
                                     manifest.updateEntry(
                                         BackupManifest.DirectoryEntry(
                                             dirName = dirName,
                                             fileCount = fileList.size,
-                                            zipLastModified = zipDoc?.lastModified() ?: System.currentTimeMillis(),
+                                            zipLastModified = dirZip.lastModified(),
                                             backedUpAtEpochMs = System.currentTimeMillis(),
                                             fileNames = fileList.map { f -> f.name }.sorted()
                                         )
@@ -468,7 +531,8 @@ object IncrementalBackupManager {
                 }
 
                 if (shouldSpeak) {
-                    TtsSpeaker.speak("Backup finished for" + (rootUri.lastPathSegment))
+                    val readableName = IncrementalBackupPreferences.displayName(rootUri.toString())
+                    TtsSpeaker.speak("Backup finished for " + readableName.substringAfterLast('/'))
                 }
                 // consider it a success if one backup finishes without issue.
                 success = true
@@ -482,6 +546,56 @@ object IncrementalBackupManager {
             }
         }
         return success
+    }
+
+    /**
+     * Deletes [name] from [parent] if present, confirming by re-query that it is gone.
+     *
+     * SAF's [DocumentFile.delete] can report success while the document survives. If the
+     * old file is still there when [DocumentFile.createFile] runs, the provider silently
+     * uniquifies the new name ("1.zip" becomes "1 (1).zip") — so the fresh data lands in a
+     * file restores never read, while the stale zip stays in place looking current.
+     */
+    private fun deleteVerified(parent: DocumentFile, name: String): Boolean {
+        for (attempt in 1..3) {
+            val existing = parent.findFile(name) ?: return true
+            existing.delete()
+            if (parent.findFile(name) == null) return true
+            Log.w(TAG, "delete of $name did not take effect (attempt $attempt)")
+        }
+        return parent.findFile(name) == null
+    }
+
+    /**
+     * Creates [name] in [parent], guaranteeing the result actually carries that name.
+     *
+     * Returns null instead of a uniquified document when the previous copy cannot be
+     * removed: failing this directory loudly (it retries next run) is far better than
+     * writing a "(1)" duplicate that restores ignore while the real zip goes stale.
+     */
+    private fun createFileWithExactName(
+        parent: DocumentFile,
+        mimeType: String,
+        name: String
+    ): DocumentFile? {
+        if (!deleteVerified(parent, name)) {
+            Log.e(TAG, "could not remove existing $name; refusing to write a duplicate")
+            return null
+        }
+        val created = parent.createFile(mimeType, name) ?: return null
+        val createdName = created.name
+        if (createdName != null && !createdName.equals(name, ignoreCase = true)) {
+            // Providers rewrite a display name whose extension doesn't match the MIME
+            // type. Try to put the name back before giving up on this file.
+            if (created.renameTo(name) && created.name.equals(name, ignoreCase = true)) {
+                Log.w(TAG, "provider named the new file $createdName; renamed it to $name")
+                return created
+            }
+            Log.e(TAG, "provider named the new file $createdName instead of $name; removing stray")
+            created.delete()
+            return null
+        }
+        return created
     }
 
     /**
@@ -520,7 +634,19 @@ object IncrementalBackupManager {
         // ── Fast path: manifest-based skip (encrypted backups only) ──
         if (manifest != null) {
             val manifestEntry = manifest.getEntry(dirName)
-            if (manifestEntry != null) {
+            // Only trust the manifest if the zip is still the one it describes. A
+            // timestamp that has moved means something rewrote or replaced the file
+            // outside this app, so fall through to validating it for real. The
+            // tolerance absorbs filesystem timestamp granularity (exFAT rounds).
+            val zipMatchesManifest = manifestEntry != null &&
+                    kotlin.math.abs(manifestEntry.zipLastModified - previousBackup.lastModified()) <= 2000L
+            if (manifestEntry != null && !zipMatchesManifest) {
+                Log.w(
+                    TAG, "$dirName zip timestamp ${previousBackup.lastModified()} does not match " +
+                            "manifest ${manifestEntry.zipLastModified}; validating instead of trusting it"
+                )
+            }
+            if (manifestEntry != null && zipMatchesManifest) {
                 // Check 1: File count matches? If files were added/deleted, we must re-zip.
                 if (manifestEntry.fileCount != fileList.size) {
                     Log.i(TAG, "$dirName manifest file count mismatch: ${manifestEntry.fileCount} vs ${fileList.size}")
@@ -560,9 +686,12 @@ object IncrementalBackupManager {
                 return true
             }
 
-            // No manifest entry for this directory → either first backup or interrupted.
-            // Fall through to full validation below to check if the existing zip is valid.
-            Log.i(TAG, "$dirName has no manifest entry, will validate existing zip")
+            // No usable manifest entry for this directory → first backup, an interrupted
+            // run, or a zip that no longer matches what was recorded. Fall through to
+            // full validation below to check whether the existing zip is intact.
+            if (manifestEntry == null) {
+                Log.i(TAG, "$dirName has no manifest entry, will validate existing zip")
+            }
         }
 
         // ── Standard path: timestamp-first check (unencrypted, or encrypted without manifest entry) ──

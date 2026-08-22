@@ -34,6 +34,19 @@ class BackupModeStateModel @Inject constructor() {
     val remainingZipsToWriteCount = MutableStateFlow(0)
     val errorMessage = MutableStateFlow("")
     val backupInProgress = MutableStateFlow(false)
+
+    /** Whether the run being displayed is the AES-encrypted one. */
+    val isEncrypted = MutableStateFlow(false)
+
+    /** Clears the previous run's output so a second visit doesn't show stale progress. */
+    fun resetForNewRun(encrypted: Boolean) {
+        isEncrypted.value = encrypted
+        summary.value = "Starting backup..."
+        remainingItems.value = ""
+        errorMessage.value = ""
+        pendingZipDirSets.clear()
+        remainingZipsToWriteCount.value = 0
+    }
 }
 
 @ActivityScoped
@@ -51,16 +64,27 @@ class BackupModeComposeManager @Inject constructor(
     init {
         activity.lifecycleScope.launch {
             topModeFlowProvider.modeModel.collect() { mode ->
-                if (mode == Mode.Backup && !backupModeStateModel.backupInProgress.value) {
+                val encrypted = mode == Mode.EncryptedBackup
+                if ((mode == Mode.Backup || encrypted) &&
+                    !backupModeStateModel.backupInProgress.value) {
                     keepScreenOn.keepScreenOn(extraScreenOnDuration = java.time.Duration.ofMinutes(1000))
+                    backupModeStateModel.resetForNewRun(encrypted)
                     backupModeStateModel.backupInProgress.value = true
-                    IncrementalBackupManager.createAndWriteZipBackToPreviousLocation(
-                        activity,
-                        activity.contentResolver,
-                        shouldSpeak = true,
-                        runExtraValidation = true,
-                        backupModeStateModel = backupModeStateModel
-                    )
+                    if (encrypted) {
+                        IncrementalBackupManager.createAndWriteEncryptedZipBackup(
+                            activity,
+                            activity.contentResolver,
+                            backupModeStateModel = backupModeStateModel
+                        )
+                    } else {
+                        IncrementalBackupManager.createAndWriteZipBackToPreviousLocation(
+                            activity,
+                            activity.contentResolver,
+                            shouldSpeak = true,
+                            runExtraValidation = true,
+                            backupModeStateModel = backupModeStateModel
+                        )
+                    }
                 }
             }
         }
@@ -98,16 +122,18 @@ class BackupModeComposeManager @Inject constructor(
 
         val remainingZipsToWriteCount = backupModeStateModel.remainingZipsToWriteCount.collectAsState()
         val inProgress = backupModeStateModel.backupInProgress.collectAsState()
+        val isEncrypted = backupModeStateModel.isEncrypted.collectAsState()
+        val kindLabel = if (isEncrypted.value) "Encrypted backup" else "Backup"
         if (inProgress.value) {
             Text(
-                text = "Backup in progress… ",
+                text = "$kindLabel in progress… ",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             )
         }
         Text(
-            text = "Backup status:",
+            text = "$kindLabel status:",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)

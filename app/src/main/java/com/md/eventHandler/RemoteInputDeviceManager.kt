@@ -2,8 +2,11 @@ package com.md.eventHandler
 
 import android.content.Context
 import android.hardware.input.InputManager
+import android.os.PowerManager
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
 import com.md.AudioPlayer
 import com.md.ExternalClickCounter
 import com.md.SpacedRepeaterActivity
@@ -30,8 +33,34 @@ class RemoteInputDeviceManager @Inject constructor(
     private val currentNotePartManager: Lazy<CurrentNotePartManager>,
 ) : InputManager.InputDeviceListener {
 
+    private companion object {
+        const val TAG = "RemoteInputDevice"
+    }
+
     private val inputManager by lazy { context.getSystemService(Context.INPUT_SERVICE) as InputManager }
+    private val powerManager by lazy { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
+    private val activity: SpacedRepeaterActivity by lazy { context as SpacedRepeaterActivity }
     private val activeShutterDeviceIds = mutableSetOf<Int>()
+
+    /**
+     * Whether it is reasonable to say a connection change out loud right now.
+     *
+     * Shutters re-pair on their own, including in the middle of the night, and this
+     * listener stays registered for the whole activity lifetime (registered in
+     * onCreate, removed in onDestroy). Speaking through the speaker while the app is
+     * backgrounded or the screen is off wakes people up, so stay quiet unless the app
+     * is actually on screen with the display on. The connection is still tracked
+     * either way — only the announcement is suppressed.
+     */
+    private fun shouldAnnounceConnectionChange(): Boolean {
+        val appVisible = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val screenOn = powerManager.isInteractive
+        if (!appVisible || !screenOn) {
+            Log.i(TAG, "Silencing shutter announcement: appVisible=$appVisible screenOn=$screenOn")
+            return false
+        }
+        return true
+    }
 
     fun register() {
         refreshShutterDeviceIds()
@@ -126,7 +155,9 @@ class RemoteInputDeviceManager @Inject constructor(
     override fun onInputDeviceAdded(deviceId: Int) {
         val device = inputManager.getInputDevice(deviceId)
         if (device != null && isDeviceMemprime(device)) {
-            TtsSpeaker.speak("Connected")
+            if (shouldAnnounceConnectionChange()) {
+                TtsSpeaker.speak("Connected")
+            }
             activeShutterDeviceIds.add(deviceId)
         }
     }
@@ -141,7 +172,11 @@ class RemoteInputDeviceManager @Inject constructor(
     }
 
     private fun handleShutterDisconnection() {
-        TtsSpeaker.speak("Disconnected")
+        // A shutter dropping off overnight is just as capable of waking someone as one
+        // connecting. The cleanup below still runs; only the speech is suppressed.
+        if (shouldAnnounceConnectionChange()) {
+            TtsSpeaker.speak("Disconnected")
+        }
         audioPlayer.get().pause()
         currentNotePartManager.get().transitionToDeckStagingMode()
         interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
