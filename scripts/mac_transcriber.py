@@ -643,12 +643,118 @@ def push_and_trigger(
     print("Done!")
 
 
+def transcribe_feedback_audio(
+    engine: str = "auto",
+    model: str | None = None,
+    output_path: str | None = None,
+):
+    """
+    Transcribes any recorded user voice-feedback .m4a memos (notes.ai_feedback_audio)
+    that don't yet have a transcript, caches them in ~/MemoryPrimePrivate/reviews/feedback_audio_transcripts.json,
+    and optionally writes an ADB push payload JSON containing aiFeedbackAudioTranscript updates.
+    """
+    if not os.path.exists(LOCAL_DB):
+        raise FileNotFoundError(f"Local DB not found: {LOCAL_DB}")
+
+    conn = sqlite3.connect(f"file:{LOCAL_DB}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(notes)").fetchall()}
+    if "ai_feedback_audio" not in cols:
+        conn.close()
+        print("DB has no ai_feedback_audio column yet (pre-v34); nothing to transcribe.")
+        return False
+
+    has_trans_col = "ai_feedback_audio_transcript" in cols
+    select_sql = (
+        "SELECT _id, ai_feedback_audio, ai_feedback_audio_transcript FROM notes "
+        if has_trans_col
+        else "SELECT _id, ai_feedback_audio, '' AS ai_feedback_audio_transcript FROM notes "
+    ) + "WHERE ai_feedback_audio IS NOT NULL AND TRIM(ai_feedback_audio) != '' ORDER BY _id DESC"
+    rows = conn.execute(select_sql).fetchall()
+    conn.close()
+
+    cache_path = os.path.join(DATA_DIR, "reviews", "feedback_audio_transcripts.json")
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    cache: dict[str, str] = {}
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                cache = loaded
+        except Exception:
+            cache = {}
+
+    todo = []
+    for r in rows:
+        fname = (r["ai_feedback_audio"] or "").strip()
+        existing = (r["ai_feedback_audio_transcript"] or "").strip()
+        if not fname:
+            continue
+        if existing:
+            cache[fname] = existing
+            continue
+        if fname in cache and cache[fname].strip():
+            todo.append((int(r["_id"]), fname, cache[fname].strip(), False))
+        else:
+            path = get_audio_path(fname)
+            if path and os.path.exists(path):
+                todo.append((int(r["_id"]), fname, path, True))
+            else:
+                print(f"Skipping note #{r['_id']} feedback audio '{fname}': file not synced yet.")
+
+    need_whisper = [x for x in todo if x[3]]
+    if need_whisper:
+        resolved_engine = resolve_engine(engine)
+        if resolved_engine == "mlx":
+            import mlx_whisper
+            resolved_model = model or DEFAULT_MLX_MODEL
+            print(f"Transcribing {len(need_whisper)} voice feedback memo(s) via mlx-whisper ({resolved_model})...")
+            audio_model = None
+        else:
+            import whisper
+            resolved_model = model or DEFAULT_WHISPER_MODEL
+            print(f"Transcribing {len(need_whisper)} voice feedback memo(s) via whisper ({resolved_model})...")
+            audio_model = whisper.load_model(resolved_model)
+
+        for nid, fname, path, _ in need_whisper:
+            if resolved_engine == "mlx":
+                res = mlx_whisper.transcribe(path, path_or_hf_repo=resolved_model, initial_prompt=INITIAL_PROMPT)
+            else:
+                res = audio_model.transcribe(path, initial_prompt=INITIAL_PROMPT)
+            text = (res.get("text") or "").strip()
+            print(f"  [Feedback #{nid} | {fname}]: {text}")
+            if text:
+                cache[fname] = text
+
+    with open(cache_path, "w") as f:
+        json.dump(cache, f, indent=2, sort_keys=True)
+
+    push_updates = []
+    for r in rows:
+        fname = (r["ai_feedback_audio"] or "").strip()
+        existing = (r["ai_feedback_audio_transcript"] or "").strip()
+        transcript = cache.get(fname, "").strip()
+        if transcript and transcript != existing:
+            push_updates.append({"id": int(r["_id"]), "aiFeedbackAudioTranscript": transcript})
+
+    if output_path and push_updates:
+        out_p = os.path.expanduser(output_path)
+        os.makedirs(os.path.dirname(out_p) or ".", exist_ok=True)
+        with open(out_p, "w") as f:
+            json.dump(push_updates, f, indent=2)
+        print(f"Wrote {len(push_updates)} feedback transcript update(s) to {out_p}")
+    else:
+        print(f"Feedback audio cache updated ({len(cache)} total cached) at {cache_path}")
+    return bool(push_updates)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Memory Prime Mac Transcription & Sync CLI")
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["pull", "sync-backup", "transcribe", "update-legacy", "push", "all"],
+        choices=["pull", "sync-backup", "transcribe", "transcribe-feedback", "update-legacy", "push", "all"],
         help="Pipeline command (default: pull then transcribe)",
     )
     parser.add_argument(
@@ -729,6 +835,12 @@ def main():
                 ids_file=args.ids_file,
                 output_path=args.output,
                 write_local_db=args.write_local_db,
+            )
+        elif cmd == "transcribe-feedback":
+            transcribe_feedback_audio(
+                engine=args.engine,
+                model=args.model,
+                output_path=args.output,
             )
         elif cmd == "update-legacy":
             pull_data_from_device(args.adb_serial)

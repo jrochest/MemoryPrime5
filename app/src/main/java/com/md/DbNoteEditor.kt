@@ -102,6 +102,24 @@ class DbNoteEditor {
         updateValuesForNoteId(noteId, values)
     }
 
+    fun updateMarkWithFeedback(noteId: Int, markedAtMs: Long, feedback: String?) {
+        val values = ContentValues().apply {
+            put(AbstractNote.MARKED_FOR_REVIEW_AT, markedAtMs)
+            put(AbstractNote.AI_FEEDBACK, feedback)
+        }
+        updateValuesForNoteId(noteId, values)
+    }
+
+    fun updateFeedbackAudio(noteId: Int, markedAtMs: Long, feedbackAudioFile: String?) {
+        val values = ContentValues().apply {
+            put(AbstractNote.MARKED_FOR_REVIEW_AT, markedAtMs)
+            put(AbstractNote.AI_FEEDBACK_AUDIO, feedbackAudioFile)
+            // Clear any stale transcript from a previously recorded voice feedback memo.
+            put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, "")
+        }
+        updateValuesForNoteId(noteId, values)
+    }
+
     /**
      * Updates only the re-recorded audio part and resets AI review state so Gemini
      * re-evaluates the updated recording.
@@ -139,6 +157,9 @@ class DbNoteEditor {
             put(AbstractNote.AI_FEEDBACK, note.aiFeedback)
             put(AbstractNote.AI_DECIDED_AT, note.aiDecidedAt)
             put(AbstractNote.MARKED_FOR_REVIEW_AT, note.markedForReviewAt)
+            put(AbstractNote.AI_HINT, note.aiHint)
+            put(AbstractNote.AI_FEEDBACK_AUDIO, note.aiFeedbackAudio)
+            put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, note.aiFeedbackAudioTranscript)
         }
         updateValuesForNoteId(note.id, values)
     }
@@ -208,6 +229,9 @@ class DbNoteEditor {
         values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, note.aiOriginalSuggestedAnswer)
         values.put(AbstractNote.AI_DECIDED_AT, note.aiDecidedAt)
         values.put(AbstractNote.MARKED_FOR_REVIEW_AT, note.markedForReviewAt)
+        values.put(AbstractNote.AI_HINT, note.aiHint)
+        values.put(AbstractNote.AI_FEEDBACK_AUDIO, note.aiFeedbackAudio)
+        values.put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, note.aiFeedbackAudioTranscript)
         values.put(AbstractNote.CATEGORY, note.categoryAkaDeckId)
         values.put(AbstractNote.EASINESS, note.easiness)
         values.put(AbstractNote.ACQ_REPS, note.acq_reps)
@@ -495,6 +519,18 @@ class DbNoteEditor {
         if (markedForReviewAtIndex != -1) {
             loadedNote.markedForReviewAt = query.getLong(markedForReviewAtIndex)
         }
+        val aiHintIndex = query.getColumnIndex(Note.AI_HINT)
+        if (aiHintIndex != -1) {
+            loadedNote.aiHint = query.getString(aiHintIndex)
+        }
+        val aiFeedbackAudioIndex = query.getColumnIndex(Note.AI_FEEDBACK_AUDIO)
+        if (aiFeedbackAudioIndex != -1) {
+            loadedNote.aiFeedbackAudio = query.getString(aiFeedbackAudioIndex)
+        }
+        val aiFeedbackAudioTranscriptIndex = query.getColumnIndex(Note.AI_FEEDBACK_AUDIO_TRANSCRIPT)
+        if (aiFeedbackAudioTranscriptIndex != -1) {
+            loadedNote.aiFeedbackAudioTranscript = query.getString(aiFeedbackAudioTranscriptIndex)
+        }
 
         val unseenString = query
                 .getString(query.getColumnIndex(Note.UNSEEN))
@@ -608,6 +644,10 @@ class DbNoteEditor {
         if (!AudioRecorder.deleteFile(note.question)) {
             Log.e(this.javaClass.toString(), "Couldn't delete question "
                     + note.question)
+        }
+        if (note.hasAiFeedbackAudio() && !AudioRecorder.deleteFile(note.aiFeedbackAudio)) {
+            Log.e(this.javaClass.toString(), "Couldn't delete feedback audio "
+                    + note.aiFeedbackAudio)
         }
     }
 

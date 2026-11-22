@@ -38,11 +38,14 @@ Use this skill for both:
    - **Acronyms & Splits:** For commonly used acronyms, answer with **just the acronym** (not full expansion + acronym). Disambiguate the question (domain context and/or a clarifying hint like `(Hint: 4-letter Alpha acronym)` when multiple acronyms could match), and emit a separate `"What does <ACRONYM> stand for?"` card in `"proposedSplits"`.
    - **Session & ID-Cluster Context:** Inspect each note's `"sessionContext"` (same-session ±45m and ±5 ID neighbors in the same deck) to infer topic/library context and disambiguate vague prompts without inventing unsupported facts.
    - **Leech & Esoterica Triage:** For high-lapse cards (`lapses >= 4`) or low-ROI esoterica relative to `~/MemoryPrimePrivate/personal_note_rules.md`, either rewrite with sharper contrast/cue OR emit `"suggestRetire": true` + `"retireReason": "..."` (never delete automatically).
+   - **On-Demand Subtle Hints & `[Ambiguous]` Feedback:** Optionally populate `"hint"` (a short ≤ ~10-word retrieval nudge shown only if the user taps **Hint**, never giving the answer away). When a marked note carries `[Ambiguous]`, tighten its question directly with clarifying context, contrast, or a concise phonetic/initialism/mnemonic cue so only one answer fits.
 
-3. **Transcribe Newly Recorded Notes (`mlx-whisper large-v3-turbo`)**
+3. **Transcribe Newly Recorded Notes & Voice Feedback Memos (`mlx-whisper large-v3-turbo`)**
    ```bash
    .venv/bin/python3 scripts/mac_transcriber.py transcribe --engine mlx --limit 50 --output ~/MemoryPrimePrivate/reviews/fresh_transcripts.json
+   .venv/bin/python3 scripts/mac_transcriber.py transcribe-feedback --engine mlx --output ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
    ```
+   - `transcribe-feedback` transcribes any voice feedback `.m4a` clips recorded via **Mark → Voice note** (stored in `notes.ai_feedback_audio`, synced automatically by `sync-backup`), caches transcripts locally, and optionally writes `aiFeedbackAudioTranscript` updates for `push`.
 
 4. **Export, Review, Auto-Apply (Text + TTS), and Push Newest Unreviewed Notes**
    - Export newest unreviewed notes in 25-note chunks:

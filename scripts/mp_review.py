@@ -493,6 +493,9 @@ def cmd_merge(args):
                 entry["clearMarkedForReview"] = True
             if item.get("forceUpdate"):
                 entry["forceUpdate"] = True
+            hint_val = item.get("aiHint") if "aiHint" in item else item.get("hint")
+            if hint_val is not None:
+                entry["aiHint"] = str(hint_val).strip()
 
             t_over = transcripts_override.get(n_id)
             if t_over:
@@ -524,6 +527,7 @@ def cmd_merge(args):
                                 "deck": orig.get("deck") or "",
                                 "question": sp_q,
                                 "answer": sp_a,
+                                "hint": str(sp.get("hint") or sp.get("aiHint") or "").strip(),
                                 "reason": str(sp.get("reason") or "").strip(),
                                 "batchId": args.batch_id,
                             }
@@ -766,13 +770,27 @@ def decision_signature(
     feedback: str,
     final_q: str,
     final_a: str,
+    ai_hint: str = "",
+    feedback_audio: str = "",
 ) -> str:
     payload = json.dumps(
-        [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a],
+        [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio],
         separators=(",", ":"),
         ensure_ascii=True,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_feedback_audio_cache() -> dict[str, str]:
+    path = os.path.join(REVIEWS_DIR, "feedback_audio_transcripts.json")
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def load_cumulative_state() -> dict:
@@ -825,6 +843,10 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         )
     )
     has_marked_col = "marked_for_review_at" in cols
+    has_hint_col = "ai_hint" in cols
+    has_fb_audio_col = "ai_feedback_audio" in cols
+    has_fb_audio_trans_col = "ai_feedback_audio_transcript" in cols
+    fb_audio_cache = load_feedback_audio_cache()
 
     deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
     deck_map = {str(r["_id"]): (r["name"] or f"Deck #{r['_id']}") for r in deck_rows}
@@ -860,6 +882,13 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
     if has_marked_col:
         select_cols.append("marked_for_review_at")
         where_parts.append("marked_for_review_at > 0")
+    if has_hint_col:
+        select_cols.append("ai_hint")
+    if has_fb_audio_col:
+        select_cols.append("ai_feedback_audio")
+        where_parts.append("(ai_feedback_audio IS NOT NULL AND TRIM(ai_feedback_audio) != '')")
+    if has_fb_audio_trans_col:
+        select_cols.append("ai_feedback_audio_transcript")
 
     order_terms = []
     if has_marked_col:
@@ -883,6 +912,11 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         decided_at = int(row["ai_decided_at"] or 0) if has_feedback_cols else 0
         marked_at = int(row["marked_for_review_at"] or 0) if has_marked_col else 0
         feedback = (row["ai_feedback"] or "").strip() if has_feedback_cols else ""
+        ai_hint = (row["ai_hint"] or "").strip() if has_hint_col else ""
+        feedback_audio = (row["ai_feedback_audio"] or "").strip() if has_fb_audio_col else ""
+        feedback_audio_transcript = (
+            (row["ai_feedback_audio_transcript"] or "").strip() if has_fb_audio_trans_col else ""
+        ) or (fb_audio_cache.get(feedback_audio, "").strip() if feedback_audio else "")
         final_q = (row["ai_suggested_question"] or "").strip()
         final_a = (row["ai_suggested_answer"] or "").strip()
 
@@ -913,8 +947,12 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         signals = []
         if marked_at > 0:
             signals.append("marked")
+        if "[ambiguous]" in feedback.lower():
+            signals.append("ambiguous")
         if feedback:
             signals.append("feedback")
+        if feedback_audio:
+            signals.append("voice_feedback")
         if user_edited_q:
             signals.append("edited_q")
         if user_edited_a:
@@ -953,12 +991,15 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
                 "originalSuggestionSource": orig_source,
                 "finalQ": final_q,
                 "finalA": final_a,
+                "aiHint": ai_hint,
                 "userEditedQ": user_edited_q,
                 "userEditedA": user_edited_a,
                 "feedback": feedback,
+                "feedbackAudio": feedback_audio,
+                "feedbackAudioTranscript": feedback_audio_transcript,
                 "signalKinds": signals,
                 "signature": decision_signature(
-                    status_code, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a
+                    status_code, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio
                 ),
             }
         )
@@ -1148,10 +1189,15 @@ def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
             if item["finalQ"] or item["finalA"]:
                 lines.append(f"- **Current AI Q:** {item['finalQ'] or '(none)'}")
                 lines.append(f"- **Current AI A:** {item['finalA'] or '(none)'}")
+            if item.get("aiHint"):
+                lines.append(f"- **Current Subtle Hint:** {item['aiHint']}")
             if item["dubiousReason"]:
                 lines.append(f"- **AI Reason:** {item['dubiousReason']}")
             if item["feedback"]:
                 lines.append(f"- **Your 'Why?' Feedback:** {item['feedback']}")
+            if item.get("feedbackAudio"):
+                t_txt = item.get("feedbackAudioTranscript") or "(pending transcription — run `transcribe-feedback`)"
+                lines.append(f"- **🎙️ Voice Feedback (`{item['feedbackAudio']}`):** {t_txt}")
             if item.get("sessionContext"):
                 lines.append("- **Session / Cluster Context:**")
                 for nb in item["sessionContext"]:
@@ -1384,6 +1430,8 @@ def cmd_approve_splits(args):
             entry["sourceNoteId"] = int(sp["sourceNoteId"])
         if sp.get("category"):
             entry["category"] = int(sp["category"])
+        if sp.get("hint"):
+            entry["aiHint"] = str(sp["hint"]).strip()
         payload.append(entry)
 
     if not payload:

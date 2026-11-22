@@ -6,6 +6,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.md.AudioPlayer
+import com.md.AudioRecorder
 import com.md.CategorySingleton
 import com.md.DbNoteEditor
 import com.md.DbRepEditor
@@ -172,6 +173,11 @@ class PracticeModeStateHandler @Inject constructor(
                     // Ensure that we don't allow the user to go forward without playing through the
                     // audio file once.
                     practiceModeViewModel.hasPlayedCurrentNotePartOrIgnoredAProceed.value = false
+                    if (noteState.notePart.partIsAnswer ||
+                        practiceModeViewModel.revealedHintNoteIdFlow.value != noteState.currentNote.id
+                    ) {
+                        practiceModeViewModel.revealedHintNoteIdFlow.value = null
+                    }
                     repeatCoordinator.clearForNewNotePart()
                     MoveManager.replaceMoveJobWith(activity.lifecycleScope.launch(mainDispatcher) {
                         // Let any short command confirmation ("bad", "postponed", "back", etc.)
@@ -332,6 +338,83 @@ class PracticeModeStateHandler @Inject constructor(
         deckLoadManager.updateNote(updated, keepQueueLocation = true)
         AiSuggestionEvents.notifyDbChanged()
         return newMarkedAt > 0L
+    }
+
+    /**
+     * Marks the current note for review with an "[Ambiguous]" tag so Antigravity knows the prompt
+     * is too open-ended and needs clarifying context, contrast, or a mnemonic/phonetic cue.
+     */
+    fun markCurrentNoteAmbiguous(): Boolean {
+        postponePlaybackRepeat()
+        val noteState = currentNotePartManager.noteStateFlow.value ?: return false
+        val currentNote = noteState.currentNote
+        val nowMs = System.currentTimeMillis()
+        val mergedFeedback = mergeAmbiguousFeedback(currentNote.aiFeedback)
+        val updated = currentNote.clone().apply {
+            markedForReviewAt = nowMs
+            aiFeedback = mergedFeedback
+        }
+        DbNoteEditor.instance?.updateMarkWithFeedback(updated.id, nowMs, mergedFeedback)
+        currentNotePartManager.refreshCurrentNoteIfMatches(updated)
+        deckLoadManager.updateNote(updated, keepQueueLocation = true)
+        AiSuggestionEvents.notifyDbChanged()
+        return true
+    }
+
+    /**
+     * Attaches a recorded voice feedback .m4a clip to the current note and marks it for Antigravity
+     * sync/transcription so the note can be improved later without altering its Q/A audio.
+     */
+    fun saveFeedbackAudioForCurrentNote(audioFilename: String): Boolean {
+        postponePlaybackRepeat()
+        val noteState = currentNotePartManager.noteStateFlow.value ?: return false
+        val currentNote = noteState.currentNote
+        val oldFeedbackAudio = currentNote.aiFeedbackAudio
+        if (!oldFeedbackAudio.isNullOrBlank() && oldFeedbackAudio != audioFilename) {
+            AudioRecorder.deleteFile(oldFeedbackAudio)
+        }
+        val nowMs = System.currentTimeMillis()
+        val updated = currentNote.clone().apply {
+            markedForReviewAt = nowMs
+            aiFeedbackAudio = audioFilename
+            aiFeedbackAudioTranscript = ""
+        }
+        DbNoteEditor.instance?.updateFeedbackAudio(updated.id, nowMs, audioFilename)
+        currentNotePartManager.refreshCurrentNoteIfMatches(updated)
+        deckLoadManager.updateNote(updated, keepQueueLocation = true)
+        AiSuggestionEvents.notifyDbChanged()
+        return true
+    }
+
+    /**
+     * Reveals and speaks the subtle on-demand hint for the current note (if available),
+     * postponing Q/A auto-repeat so the spoken hint is never interrupted.
+     */
+    fun revealHintForCurrentNote(): String? {
+        postponePlaybackRepeat()
+        val noteState = currentNotePartManager.noteStateFlow.value ?: return null
+        val note = noteState.currentNote
+        val hint = note.aiHint?.trim()?.takeIf { it.isNotEmpty() }
+        if (hint == null) {
+            TtsSpeaker.speak("No hint available")
+            return null
+        }
+        practiceModeViewModel.revealedHintNoteIdFlow.value = note.id
+        TtsSpeaker.speak("Hint: $hint")
+        return hint
+    }
+
+    companion object {
+        const val AMBIGUOUS_TAG = "[Ambiguous]"
+
+        fun mergeAmbiguousFeedback(existing: String?): String {
+            val trimmed = existing?.trim().orEmpty()
+            return when {
+                trimmed.isEmpty() -> AMBIGUOUS_TAG
+                trimmed.contains(AMBIGUOUS_TAG, ignoreCase = true) -> trimmed
+                else -> "$AMBIGUOUS_TAG $trimmed"
+            }
+        }
     }
 
     /** Moves this note to the end of the queue.  */

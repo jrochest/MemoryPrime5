@@ -56,3 +56,8 @@ Unlike visual flashcards, listeners cannot scan back and forth across a sentence
 ## 8. Sharpening Phrasing for Fast TTS Playback
 - If the speaker's phrasing is wordy, circular, or slightly imprecise, mark `isDubious = true` and propose a crisp, idiomatic `suggestedQuestion` and `suggestedAnswer` suitable for rapid spaced-repetition TTS playback.
 - If the original Question and Answer are already clear, atomic (1–2 items), well-scoped, and accurate, set `isDubious = false` and leave `suggestedQuestion` / `suggestedAnswer` equal to the clean transcripts.
+
+## 9. On-Demand Subtle Hints vs. `[Ambiguous]` In-Question Disambiguation
+Keep these two kinds of cues strictly distinct:
+- **In-Question Disambiguation (especially when marked `[Ambiguous]`):** If a question is too open-ended (multiple valid answers could fit), tighten `suggestedQuestion` directly by adding clarifying domain context, an explicit contrast, or a concise phonetic/initialism/mnemonic cue (e.g., NATO first letters or a compact mnemonic like *SOHCAHTOA*) so the prompt uniquely specifies the intended answer.
+- **On-Demand Subtle Hint (separate `hint` / `ai_hint` field):** Optionally populate a short, subtle retrieval nudge (≤ ~10 spoken words) that stays **hidden** during practice unless the learner explicitly taps **Hint**. A good subtle hint jogs tip-of-the-tongue memory (e.g., an etymology, related landmark/era, mental image, or gentle thematic nudge) **without giving away the answer** — helping turn a total blank into a cued recall even when the learner still grades the card `Bad`.

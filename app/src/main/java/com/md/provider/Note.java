@@ -93,6 +93,9 @@ public final class Note extends AbstractNote implements BaseColumns, Cloneable {
         cloned.aiOriginalSuggestedAnswer = aiOriginalSuggestedAnswer;
         cloned.aiDecidedAt = aiDecidedAt;
         cloned.markedForReviewAt = markedForReviewAt;
+        cloned.aiHint = aiHint;
+        cloned.aiFeedbackAudio = aiFeedbackAudio;
+        cloned.aiFeedbackAudioTranscript = aiFeedbackAudioTranscript;
         return cloned;
     }
 

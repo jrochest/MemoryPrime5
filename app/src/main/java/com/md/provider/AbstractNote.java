@@ -80,6 +80,12 @@ public class AbstractNote {
 	public static final String AI_DECIDED_AT = "ai_decided_at";
 	/** When the user marked this note during practice for Antigravity review (epoch ms, 0 = not marked). */
 	public static final String MARKED_FOR_REVIEW_AT = "marked_for_review_at";
+	/** Optional subtle on-demand retrieval hint shown/spoken only when the learner taps Hint. */
+	public static final String AI_HINT = "ai_hint";
+	/** Optional .m4a filename (under AudioMemo) of a voice feedback memo recorded for Antigravity sync. */
+	public static final String AI_FEEDBACK_AUDIO = "ai_feedback_audio";
+	/** Transcript of {@link #AI_FEEDBACK_AUDIO}, populated on sync or review. */
+	public static final String AI_FEEDBACK_AUDIO_TRANSCRIPT = "ai_feedback_audio_transcript";
 
 	public static final int AI_STATUS_NONE = 0;
 	public static final int AI_STATUS_PENDING = 1;
@@ -131,6 +137,9 @@ public class AbstractNote {
 	protected String aiOriginalSuggestedAnswer;
 	protected long aiDecidedAt;
 	protected long markedForReviewAt;
+	protected String aiHint;
+	protected String aiFeedbackAudio;
+	protected String aiFeedbackAudioTranscript;
 
 	public long getMarkedForReviewAt() {
 		return markedForReviewAt;
@@ -142,6 +151,38 @@ public class AbstractNote {
 
 	public boolean isMarkedForReview() {
 		return markedForReviewAt > 0L;
+	}
+
+	public String getAiHint() {
+		return aiHint;
+	}
+
+	public void setAiHint(String aiHint) {
+		this.aiHint = aiHint;
+	}
+
+	public boolean hasAiHint() {
+		return aiHint != null && !aiHint.trim().isEmpty();
+	}
+
+	public String getAiFeedbackAudio() {
+		return aiFeedbackAudio;
+	}
+
+	public void setAiFeedbackAudio(String aiFeedbackAudio) {
+		this.aiFeedbackAudio = aiFeedbackAudio;
+	}
+
+	public boolean hasAiFeedbackAudio() {
+		return aiFeedbackAudio != null && !aiFeedbackAudio.trim().isEmpty();
+	}
+
+	public String getAiFeedbackAudioTranscript() {
+		return aiFeedbackAudioTranscript;
+	}
+
+	public void setAiFeedbackAudioTranscript(String aiFeedbackAudioTranscript) {
+		this.aiFeedbackAudioTranscript = aiFeedbackAudioTranscript;
 	}
 
 	public String getAiFeedback() {

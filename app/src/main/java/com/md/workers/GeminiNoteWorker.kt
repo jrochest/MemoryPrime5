@@ -177,7 +177,8 @@ class GeminiNoteWorker(
         val isDubious: Boolean,
         val dubiousReason: String,
         val suggestedQuestion: String,
-        val suggestedAnswer: String
+        val suggestedAnswer: String,
+        val hint: String = ""
     )
 
     private sealed class AudioEvalOutcome {
@@ -500,6 +501,7 @@ $rules
                     .put("dubiousReason", JSONObject().put("type", "string").put("description", "Concise explanation of why the note was flagged or improved (empty string if not dubious)."))
                     .put("suggestedQuestion", JSONObject().put("type", "string").put("description", "Improved question wording (preserving any NATO phonetic first-letter hints), or the clean questionTranscript if no change is needed."))
                     .put("suggestedAnswer", JSONObject().put("type", "string").put("description", "Improved concise 1-2 item answer wording, or the clean answerTranscript if no change is needed."))
+                    .put("hint", JSONObject().put("type", "string").put("description", "Optional short, subtle on-demand retrieval hint (<= 10 words) that jogs memory without giving the answer away; shown only if the learner taps Hint (empty string if none fits)."))
             )
             .put(
                 "required",
@@ -510,6 +512,7 @@ $rules
                     .put("dubiousReason")
                     .put("suggestedQuestion")
                     .put("suggestedAnswer")
+                    .put("hint")
             )
 
         val generationConfig = JSONObject()
@@ -566,7 +569,8 @@ $rules
                 isDubious = parsed.optBoolean("isDubious", false),
                 dubiousReason = parsed.optString("dubiousReason", "").trim(),
                 suggestedQuestion = parsed.optString("suggestedQuestion", "").trim(),
-                suggestedAnswer = parsed.optString("suggestedAnswer", "").trim()
+                suggestedAnswer = parsed.optString("suggestedAnswer", "").trim(),
+                hint = parsed.optString("hint", "").trim()
             )
         )
     }
@@ -619,6 +623,9 @@ $rules
             // Keep the AI's version separately so later user edits can be learned from.
             values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION, stagedQuestion)
             values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, stagedAnswer)
+            if (eval.hint.isNotEmpty()) {
+                values.put(AbstractNote.AI_HINT, eval.hint)
+            }
             val newStatus = if (shouldFlagForReview) {
                 AbstractNote.AI_STATUS_APPROVED
             } else {

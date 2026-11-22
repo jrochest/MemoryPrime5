@@ -1,6 +1,7 @@
 package com.md
 
 import com.md.modesetters.PlaybackRepeatCoordinator
+import com.md.modesetters.PracticeModeStateHandler
 import com.md.provider.AbstractNote
 import com.md.provider.Note
 import com.md.workers.GeminiNoteWorker
@@ -79,6 +80,9 @@ class AiNoteFeaturesTest {
             aiOriginalSuggestedAnswer = "Original AI answer"
             aiDecidedAt = 1_795_200_000_000L
             markedForReviewAt = 1_795_300_000_000L
+            aiHint = "Think of a triangular mnemonic"
+            aiFeedbackAudio = "-1795300000123.m4a"
+            aiFeedbackAudioTranscript = "Add a hint for the second word"
         }
 
         val cloned = note.clone()
@@ -100,6 +104,25 @@ class AiNoteFeaturesTest {
         assertEquals(1_795_200_000_000L, cloned.aiDecidedAt)
         assertEquals(1_795_300_000_000L, cloned.markedForReviewAt)
         assertTrue(cloned.isMarkedForReview)
+        assertEquals("Think of a triangular mnemonic", cloned.aiHint)
+        assertTrue(cloned.hasAiHint())
+        assertEquals("-1795300000123.m4a", cloned.aiFeedbackAudio)
+        assertTrue(cloned.hasAiFeedbackAudio())
+        assertEquals("Add a hint for the second word", cloned.aiFeedbackAudioTranscript)
+    }
+
+    @Test
+    fun mergeAmbiguousFeedback_addsTagWithoutDuplicatingOrDroppingNotes() {
+        assertEquals("[Ambiguous]", PracticeModeStateHandler.mergeAmbiguousFeedback(null))
+        assertEquals("[Ambiguous]", PracticeModeStateHandler.mergeAmbiguousFeedback("   "))
+        assertEquals(
+            "[Ambiguous] Could be multiple answers",
+            PracticeModeStateHandler.mergeAmbiguousFeedback("Could be multiple answers")
+        )
+        assertEquals(
+            "[Ambiguous] Already tagged",
+            PracticeModeStateHandler.mergeAmbiguousFeedback("[Ambiguous] Already tagged")
+        )
     }
 
     @Test

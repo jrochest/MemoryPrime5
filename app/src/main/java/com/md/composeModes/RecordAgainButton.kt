@@ -14,16 +14,19 @@ fun UnlockRecordButton(
     modifier: Modifier,
     modeDescription: String,
     onModeChange: () -> Unit,
+    onTap: () -> Unit = {},
 ) {
         NTapButton(
             modifier = modifier,
+            onTap = onTap,
             onNTap = onModeChange
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "Record mode",
+                    text = "Record",
                     style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
                 )
                 Text(
                     text = modeDescription,

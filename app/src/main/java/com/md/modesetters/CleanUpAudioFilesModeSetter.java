@@ -85,7 +85,8 @@ public class CleanUpAudioFilesModeSetter extends ModeSetter {
 			final DbNoteEditor noteEditor = DbNoteEditor.getInstance();
 
 			String queryString = "SELECT " + AbstractNote.QUESTION
-					+ ", " + AbstractNote.ANSWER + " FROM "
+					+ ", " + AbstractNote.ANSWER
+					+ ", " + AbstractNote.AI_FEEDBACK_AUDIO + " FROM "
 					+ NotesProvider.NOTES_TABLE_NAME;
 			final ArrayList<String> audioFiles = new ArrayList<>();
 			DbNoteEditor.DatabaseResult query = noteEditor.rawQuery(queryString);
@@ -96,6 +97,10 @@ public class CleanUpAudioFilesModeSetter extends ModeSetter {
 			while (query.getCursor().moveToNext()) {
 				audioFiles.add(query.getCursor().getString(0));
 				audioFiles.add(query.getCursor().getString(1));
+				String feedbackAudio = query.getCursor().getString(2);
+				if (feedbackAudio != null && !feedbackAudio.trim().isEmpty()) {
+					audioFiles.add(feedbackAudio);
+				}
 			}
 
 			query.getCursor().close();
@@ -178,6 +183,9 @@ public class CleanUpAudioFilesModeSetter extends ModeSetter {
 
 			final String fileName = file.getName();
 			for (String goodFile : mGoodFiles) {
+				if (goodFile == null || goodFile.trim().isEmpty()) {
+					continue;
+				}
 				if (fileName.contains(goodFile)) {
 					return;
 				}

@@ -111,6 +111,9 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                         val reason = obj.optString("aiDubiousReason", "")
                             .ifBlank { obj.optString("reason", "") }
                             .trim()
+                        val incomingHint = obj.optString("aiHint", "")
+                            .ifBlank { obj.optString("hint", "") }
+                            .trim()
                         val insertValues = ContentValues().apply {
                             put(AbstractNote.CATEGORY, category)
                             put(AbstractNote.QUESTION, "")
@@ -150,6 +153,9 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             put(AbstractNote.AI_REVIEWED_AT, incomingReviewedAt)
                             put(AbstractNote.AI_REVIEW_MODEL, incomingModel)
                             put(AbstractNote.MARKED_FOR_REVIEW_AT, 0L)
+                            if (incomingHint.isNotEmpty()) {
+                                put(AbstractNote.AI_HINT, incomingHint)
+                            }
                         }
                         val uri = appContext.contentResolver.insert(AbstractNote.CONTENT_URI, insertValues)
                         val newId = uri?.lastPathSegment?.toIntOrNull()
@@ -202,11 +208,33 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                         }
                     }
 
+                    if (obj.has("aiFeedbackAudioTranscript")) {
+                        values.put(
+                            AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT,
+                            obj.optString("aiFeedbackAudioTranscript", "").trim()
+                        )
+                    }
+                    if (obj.optBoolean("clearFeedbackAudio", false)) {
+                        values.put(AbstractNote.AI_FEEDBACK_AUDIO, "")
+                        values.put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, "")
+                    }
+
+                    val hasHintField = obj.has("aiHint") || obj.has("hint")
+                    val incomingHintVal = when {
+                        obj.has("aiHint") -> obj.optString("aiHint", "").trim()
+                        obj.has("hint") -> obj.optString("hint", "").trim()
+                        else -> null
+                    }
+
                     val hasAiFields = obj.has("aiIsDubious") ||
                         obj.has("aiDubiousReason") ||
                         obj.has("aiSuggestedQuestion") ||
                         obj.has("aiSuggestedAnswer") ||
                         obj.has("aiSuggestionStatus")
+
+                    if (!hasAiFields && hasHintField && incomingHintVal != null) {
+                        values.put(AbstractNote.AI_HINT, incomingHintVal)
+                    }
 
                     if (hasAiFields) {
                         val incomingReviewedAt = obj.optLong("aiReviewedAt", nowMs).let {
@@ -260,6 +288,9 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             if (stagedA != null) {
                                 values.put(AbstractNote.AI_SUGGESTED_ANSWER, stagedA)
                                 values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, stagedA)
+                            }
+                            if (hasHintField && incomingHintVal != null) {
+                                values.put(AbstractNote.AI_HINT, incomingHintVal)
                             }
                             values.put(AbstractNote.AI_SUGGESTION_STATUS, incomingStatus)
                             values.put(AbstractNote.AI_REVIEWED_AT, incomingReviewedAt)

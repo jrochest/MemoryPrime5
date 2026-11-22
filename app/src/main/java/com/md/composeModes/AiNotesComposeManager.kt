@@ -239,6 +239,7 @@ class AiNotesComposeManager @Inject constructor(
                     deckNames = deckNames,
                     onPlayOriginal = { note -> playOriginalFiles(note.question, note.answer) },
                     onPlayTts = { note -> playTtsTexts(note.effectiveQuestionText, note.effectiveAnswerText) },
+                    onPlayFeedbackAudio = { note -> playOriginalFiles(note.aiFeedbackAudio) },
                     onStopAudio = { stopPlayback() },
                     onEdit = { note -> editingImprovedNote = note },
                     onRevertVoice = { note ->
@@ -361,11 +362,12 @@ class AiNotesComposeManager @Inject constructor(
             EditImprovedNoteDialog(
                 note = noteToEdit,
                 onDismiss = { editingImprovedNote = null },
-                onSave = { newQ, newA, ttsQ, ttsA, feedback, keepMarked ->
+                onSave = { newQ, newA, newHint, ttsQ, ttsA, feedback, keepMarked ->
                     editingImprovedNote = null
                     val updated = noteToEdit.clone().apply {
                         aiSuggestedQuestion = newQ
                         aiSuggestedAnswer = newA
+                        aiHint = newHint
                         isUseTtsForQuestion = ttsQ
                         isUseTtsForAnswer = ttsA
                         if (newQ.isNotBlank() || newA.isNotBlank()) {
@@ -402,6 +404,7 @@ class AiNotesComposeManager @Inject constructor(
         deckNames: Map<Int, String>,
         onPlayOriginal: (Note) -> Unit,
         onPlayTts: (Note) -> Unit,
+        onPlayFeedbackAudio: (Note) -> Unit,
         onStopAudio: () -> Unit,
         onEdit: (Note) -> Unit,
         onRevertVoice: (Note) -> Unit,
@@ -516,6 +519,14 @@ class AiNotesComposeManager @Inject constructor(
                                 onClick = { onPlayTts(note) }
                             ) {
                                 Text("Play TTS", maxLines = 1)
+                            }
+                            if (note.hasAiFeedbackAudio()) {
+                                FilledTonalButton(
+                                    contentPadding = compactPadding,
+                                    onClick = { onPlayFeedbackAudio(note) }
+                                ) {
+                                    Text("🎙️ Note", maxLines = 1)
+                                }
                             }
                             TextButton(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -1034,10 +1045,27 @@ class AiNotesComposeManager @Inject constructor(
                 Text("AI A: $origA", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (!note.aiHint.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "💡 Subtle Hint: ${note.aiHint}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        }
         if (!note.aiFeedback.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Your feedback: ${note.aiFeedback}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary
+            )
+        }
+        if (note.hasAiFeedbackAudio()) {
+            Spacer(Modifier.height(4.dp))
+            val transcriptSuffix = note.aiFeedbackAudioTranscript?.takeIf { it.isNotBlank() }?.let { ": \"$it\"" } ?: " (syncs on backup)"
+            Text(
+                text = "🎙️ Voice feedback attached$transcriptSuffix",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.tertiary
             )
@@ -1048,10 +1076,11 @@ class AiNotesComposeManager @Inject constructor(
     private fun EditImprovedNoteDialog(
         note: Note,
         onDismiss: () -> Unit,
-        onSave: (String, String, Boolean, Boolean, String, Boolean) -> Unit
+        onSave: (String, String, String, Boolean, Boolean, String, Boolean) -> Unit
     ) {
         var qText by remember(note.id) { mutableStateOf(note.aiSuggestedQuestion ?: note.questionTranscript.orEmpty()) }
         var aText by remember(note.id) { mutableStateOf(note.aiSuggestedAnswer ?: note.answerTranscript.orEmpty()) }
+        var hintText by remember(note.id) { mutableStateOf(note.aiHint.orEmpty()) }
         var ttsQ by remember(note.id) { mutableStateOf(note.isUseTtsForQuestion) }
         var ttsA by remember(note.id) { mutableStateOf(note.isUseTtsForAnswer) }
         var feedbackText by remember(note.id) { mutableStateOf(note.aiFeedback.orEmpty()) }
@@ -1073,6 +1102,14 @@ class AiNotesComposeManager @Inject constructor(
                         value = aText,
                         onValueChange = { aText = it },
                         label = { Text("Improved Answer") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = hintText,
+                        onValueChange = { hintText = it },
+                        label = { Text("Subtle Hint (on-demand)") },
+                        placeholder = { Text("Optional gentle nudge shown only if Hint is tapped") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
@@ -1110,7 +1147,7 @@ class AiNotesComposeManager @Inject constructor(
                 }
             },
             confirmButton = {
-                Button(onClick = { onSave(qText.trim(), aText.trim(), ttsQ, ttsA, feedbackText, keepMarked) }) {
+                Button(onClick = { onSave(qText.trim(), aText.trim(), hintText.trim(), ttsQ, ttsA, feedbackText, keepMarked) }) {
                     Text("Save")
                 }
             },

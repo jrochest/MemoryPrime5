@@ -77,6 +77,10 @@ object GeminiConfigStore {
 5. Sharpening Phrasing for Fast TTS Playback:
    - If there is a cleaner, more concise, or more accurate way to phrase a concept for fast spaced-repetition TTS playback, mark isDubious = true and provide the improved suggestedQuestion and suggestedAnswer.
    - If the original card is already concise, clear, and atomic (1-2 items), set isDubious = false and set suggestedQuestion/suggestedAnswer to match the clean transcripts.
+
+6. On-Demand Subtle Hints (separate `hint` field):
+   - Provide an optional short, subtle retrieval hint (<= 10 words) in the separate `hint` field that helps jog memory when stuck without giving the answer away (e.g., an association, root word, era, or gentle cue).
+   - Keep on-demand subtle hints separate from in-question disambiguation (clarifying context, contrast, or initialisms/mnemonics like SOHCAHTOA needed to make an ambiguous question unambiguous).
 """.trimIndent()
 
     @Volatile

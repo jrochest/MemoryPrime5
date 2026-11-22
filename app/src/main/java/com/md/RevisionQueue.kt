@@ -111,6 +111,9 @@ class RevisionQueue
             note.aiOriginalSuggestedAnswer = fresh.aiOriginalSuggestedAnswer
             note.aiDecidedAt = fresh.aiDecidedAt
             note.markedForReviewAt = fresh.markedForReviewAt
+            note.aiHint = fresh.aiHint
+            note.aiFeedbackAudio = fresh.aiFeedbackAudio
+            note.aiFeedbackAudioTranscript = fresh.aiFeedbackAudioTranscript
         }
     }
 
