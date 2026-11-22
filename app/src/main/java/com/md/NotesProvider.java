@@ -32,7 +32,7 @@ public class NotesProvider extends ContentProvider {
 
 	private static final String TAG = "DbInteraction";
 
-	private static final int DATABASE_VERSION = 31;
+	private static final int DATABASE_VERSION = 33;
 	public static final String NOTES_TABLE_NAME = "notes";
 	public static final String DECKS_TABLE_NAME = "decks";
 	public static final String REPS_TABLE_NAME = "reps";
@@ -92,7 +92,22 @@ public class NotesProvider extends ContentProvider {
 						+ AbstractNote.QUESTION_TRANSCRIPT_MODEL + " TEXT, "
 						+ AbstractNote.ANSWER_TRANSCRIPT_MODEL + " TEXT, "
 						+ AbstractNote.QUESTION_AUDIO_UPDATED_AT + " INTEGER DEFAULT 0, "
-						+ AbstractNote.ANSWER_AUDIO_UPDATED_AT + " INTEGER DEFAULT 0 "
+						+ AbstractNote.ANSWER_AUDIO_UPDATED_AT + " INTEGER DEFAULT 0, "
+						+ AbstractNote.AI_IS_DUBIOUS + " INTEGER DEFAULT 0, "
+						+ AbstractNote.AI_DUBIOUS_REASON + " TEXT, "
+						+ AbstractNote.AI_SUGGESTED_QUESTION + " TEXT, "
+						+ AbstractNote.AI_SUGGESTED_ANSWER + " TEXT, "
+						+ AbstractNote.AI_SUGGESTION_STATUS + " INTEGER DEFAULT 0, "
+						+ AbstractNote.USE_TTS_FOR_QUESTION + " INTEGER DEFAULT 0, "
+						+ AbstractNote.USE_TTS_FOR_ANSWER + " INTEGER DEFAULT 0, "
+						+ AbstractNote.AI_REVIEWED_AT + " INTEGER DEFAULT 0, "
+						+ AbstractNote.AI_REVIEW_MODEL + " TEXT, "
+						+ AbstractNote.POSTPONED_AT + " INTEGER DEFAULT 0, "
+						+ AbstractNote.AI_FEEDBACK + " TEXT, "
+						+ AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION + " TEXT, "
+						+ AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER + " TEXT, "
+						+ AbstractNote.AI_DECIDED_AT + " INTEGER DEFAULT 0, "
+						+ AbstractNote.MARKED_FOR_REVIEW_AT + " INTEGER DEFAULT 0 "
 						+ ");");
 			} catch (Exception e) {
 				String message = e.getMessage();
@@ -261,6 +276,55 @@ public class NotesProvider extends ContentProvider {
 				} catch (Exception e) {
 					String message = e.getMessage();
 					System.out.println(message);
+				}
+			}
+
+			if (oldVersion == 31) {
+				oldVersion++;
+				String[] alterStatements = new String[] {
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_IS_DUBIOUS + " INTEGER DEFAULT 0",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_DUBIOUS_REASON + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_SUGGESTED_QUESTION + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_SUGGESTED_ANSWER + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_SUGGESTION_STATUS + " INTEGER DEFAULT 0",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.USE_TTS_FOR_QUESTION + " INTEGER DEFAULT 0",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.USE_TTS_FOR_ANSWER + " INTEGER DEFAULT 0",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_REVIEWED_AT + " INTEGER DEFAULT 0",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_REVIEW_MODEL + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.POSTPONED_AT + " INTEGER DEFAULT 0"
+				};
+				for (String sql : alterStatements) {
+					try {
+						db.execSQL(sql);
+					} catch (Exception e) {
+						System.out.println(e.getMessage());
+					}
+				}
+			}
+
+			if (oldVersion == 32) {
+				oldVersion++;
+				String[] alterStatements = new String[] {
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_FEEDBACK + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_DECIDED_AT + " INTEGER DEFAULT 0",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.MARKED_FOR_REVIEW_AT + " INTEGER DEFAULT 0",
+					// Pending and dismissed suggestions have not been edited yet, so their current
+					// text is still the AI's original. Approved ones may have been edited, so they
+					// are left blank (the Mac feedback tool falls back to the pushed batch files).
+					"UPDATE " + NOTES_TABLE_NAME + " SET "
+						+ AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION + " = " + AbstractNote.AI_SUGGESTED_QUESTION + ", "
+						+ AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER + " = " + AbstractNote.AI_SUGGESTED_ANSWER
+						+ " WHERE " + AbstractNote.AI_SUGGESTION_STATUS + " IN ("
+						+ AbstractNote.AI_STATUS_PENDING + ", " + AbstractNote.AI_STATUS_DISMISSED + ")"
+				};
+				for (String sql : alterStatements) {
+					try {
+						db.execSQL(sql);
+					} catch (Exception e) {
+						System.out.println(e.getMessage());
+					}
 				}
 			}
 		}
@@ -514,6 +578,21 @@ public class NotesProvider extends ContentProvider {
 		sMDProjectionMap.put(AbstractNote.ANSWER_TRANSCRIPT_MODEL, AbstractNote.ANSWER_TRANSCRIPT_MODEL);
 		sMDProjectionMap.put(AbstractNote.QUESTION_AUDIO_UPDATED_AT, AbstractNote.QUESTION_AUDIO_UPDATED_AT);
 		sMDProjectionMap.put(AbstractNote.ANSWER_AUDIO_UPDATED_AT, AbstractNote.ANSWER_AUDIO_UPDATED_AT);
+		sMDProjectionMap.put(AbstractNote.AI_IS_DUBIOUS, AbstractNote.AI_IS_DUBIOUS);
+		sMDProjectionMap.put(AbstractNote.AI_DUBIOUS_REASON, AbstractNote.AI_DUBIOUS_REASON);
+		sMDProjectionMap.put(AbstractNote.AI_SUGGESTED_QUESTION, AbstractNote.AI_SUGGESTED_QUESTION);
+		sMDProjectionMap.put(AbstractNote.AI_SUGGESTED_ANSWER, AbstractNote.AI_SUGGESTED_ANSWER);
+		sMDProjectionMap.put(AbstractNote.AI_SUGGESTION_STATUS, AbstractNote.AI_SUGGESTION_STATUS);
+		sMDProjectionMap.put(AbstractNote.USE_TTS_FOR_QUESTION, AbstractNote.USE_TTS_FOR_QUESTION);
+		sMDProjectionMap.put(AbstractNote.USE_TTS_FOR_ANSWER, AbstractNote.USE_TTS_FOR_ANSWER);
+		sMDProjectionMap.put(AbstractNote.AI_REVIEWED_AT, AbstractNote.AI_REVIEWED_AT);
+		sMDProjectionMap.put(AbstractNote.AI_REVIEW_MODEL, AbstractNote.AI_REVIEW_MODEL);
+		sMDProjectionMap.put(AbstractNote.POSTPONED_AT, AbstractNote.POSTPONED_AT);
+		sMDProjectionMap.put(AbstractNote.AI_FEEDBACK, AbstractNote.AI_FEEDBACK);
+		sMDProjectionMap.put(AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION, AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION);
+		sMDProjectionMap.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER);
+		sMDProjectionMap.put(AbstractNote.AI_DECIDED_AT, AbstractNote.AI_DECIDED_AT);
+		sMDProjectionMap.put(AbstractNote.MARKED_FOR_REVIEW_AT, AbstractNote.MARKED_FOR_REVIEW_AT);
 
 		// Support for Live Folders.
 		sLiveFolderProjectionMap = new HashMap<>();

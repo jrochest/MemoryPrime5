@@ -224,7 +224,8 @@ class AudioRecorder @Inject constructor(
         }
 
         fun deleteFile(fileName: String?): Boolean {
-            val path = sanitizePath(fileName!!)
+            if (fileName.isNullOrBlank()) return true
+            val path = sanitizePath(fileName)
             val file = File(path)
             return file.delete()
         }

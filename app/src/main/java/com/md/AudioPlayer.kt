@@ -42,6 +42,7 @@ class AudioPlayer @Inject constructor(
      * Returning an existing player is trivial (1 milliseconds max)
      */
     suspend fun preload(originalMediaFile: String): MediaPlayerForASingleFile? {
+        if (originalMediaFile.isBlank()) return null
         val path = sanitizePath(originalMediaFile)
         // Retrieve from map prior to adding to catch without validating, but always validate
         // prior to adding to cache.
@@ -215,9 +216,7 @@ class AudioPlayer @Inject constructor(
     suspend fun suspendPlayReturningTrueIfLoadedFileChanged(
         audioFileName: String?,
     ): Boolean {
-        if (audioFileName == null) {
-            ToastSingleton.getInstance()
-                .error("Null file path. You should probably delete this note Jacob.")
+        if (audioFileName.isNullOrBlank()) {
             return false
         }
         // A player that reports an error stays broken until released, so on failure it is

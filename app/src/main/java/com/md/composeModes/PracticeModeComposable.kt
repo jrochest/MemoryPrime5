@@ -17,12 +17,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,6 +55,7 @@ import com.md.composeModes.WorkingMemoryScreen.LARGE_TAP_AREA_LABEL
 import com.md.composeStyles.ButtonStyles
 import com.md.modesetters.DeckLoadManager
 import com.md.modesetters.TtsSpeaker
+import com.md.provider.AbstractNote
 import com.md.utils.KeepScreenOn
 import com.md.viewmodel.InteractionModelFlowProvider
 import com.md.viewmodel.InteractionType
@@ -75,12 +80,13 @@ Tap Navigation Guide:
 
 Options (counted by slow taps):
 1: Good / proceed (normal recall)
-2: Again (failed recall)
+2: Bad (failed recall)
 3: Back / Undo
 4: Postpone (until future session)
-5: Delete
-6: Easy (effortless recall)
-7: Hard (difficult recall)
+5: Mark (mark for review)
+6: Delete
+7: Easy (effortless recall)
+8: Hard (difficult recall)
 """.trimMargin()
 }
 
@@ -115,6 +121,7 @@ class PracticeModeComposerManager @Inject constructor(
     private val keepScreenOn: KeepScreenOn,
     private var externalClickCounter: ExternalClickCounter,
     private val audioRecorderProvider: Provider<AudioRecorder>,
+    private val aiNotesNavigationState: AiNotesNavigationState,
 ) {
 
     val activity: SpacedRepeaterActivity by lazy {
@@ -156,6 +163,18 @@ class PracticeModeComposerManager @Inject constructor(
                 keepScreenOn.keepScreenOn()
                 stateModel.deleteNote()
             },
+            onMarkTap = {
+                interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
+                keepScreenOn.keepScreenOn()
+                stateModel.postponePlaybackRepeat()
+                activity.lowVolumeClickTone()
+                val message = when (stateModel.toggleMarkCurrentNoteForReview()) {
+                    true -> "marked"
+                    false -> "unmarked"
+                    null -> "no note to mark"
+                }
+                TtsSpeaker.speak(message)
+            },
             onMiddleButtonTapInPracticeMode = {
                 interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
                 keepScreenOn.keepScreenOn()
@@ -176,6 +195,7 @@ class PracticeModeComposerManager @Inject constructor(
         onEnableRecordMode: () -> Unit = { },
         onDisabledRecordMode: () -> Unit = { },
         onDeleteTap: () -> Unit = {},
+        onMarkTap: () -> Unit = {},
         onMiddleButtonTapInPracticeMode: () -> Unit = {},
         practiceMode: PracticeMode,
         pendingCommandCount: Int = 0,
@@ -187,9 +207,10 @@ class PracticeModeComposerManager @Inject constructor(
 
         // Choose button color based on click mode for visual feedback
         val modeColor = when (pendingCommandCount) {
-            0, 1, 3, 6 -> ButtonStyles.MediumImportanceButtonColor()
-            2, 4, 7 -> ButtonStyles.SecondaryModeButtonColor()
-            5 -> ButtonStyles.DangerButtonColor()
+            0, 1, 3, 7 -> ButtonStyles.MediumImportanceButtonColor()
+            2, 4, 8 -> ButtonStyles.SecondaryModeButtonColor()
+            5 -> ButtonStyles.ImportantButtonColor()
+            6 -> ButtonStyles.DangerButtonColor()
             else -> ButtonStyles.MediumImportanceButtonColor()
         }
 
@@ -243,27 +264,41 @@ class PracticeModeComposerManager @Inject constructor(
                             Modifier.fillMaxSize(), onMiddleButtonTapInPracticeMode,
                             colors = modeColor
                         ) {
-                            showRepState()
-
-                            val isAnswer = notePart.partIsAnswer
-                            val currentNote = currentNotePartManager.noteStateFlow.collectAsState().value?.currentNote
-                            val transcription = if (isAnswer) currentNote?.answerTranscript else currentNote?.questionTranscript
-
-                            Text(
-                                text = if (isAnswer) "Answer" else "Question",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-
-                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
-
                             if (showTapCounts) {
+                                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(44.dp))
                                 Text(
                                     text = LARGE_TAP_AREA_LABEL,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             } else {
+                                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(60.dp))
+                                showRepState()
+
+                                val isAnswer = notePart.partIsAnswer
+                                val currentNote = noteState.value?.currentNote
+                                val transcription = if (isAnswer) currentNote?.effectiveAnswerText else currentNote?.effectiveQuestionText
+
+                                Text(
+                                    text = if (isAnswer) "Answer" else "Question",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (currentNote?.aiSuggestionStatus == AbstractNote.AI_STATUS_APPROVED) {
+                                    val ttsForPart = if (isAnswer) currentNote.isUseTtsForAnswer else currentNote.isUseTtsForQuestion
+                                    Text(
+                                        text = if (ttsForPart) "✨ Improved (TTS)" else "✨ Improved",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+
+                                androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+
                                 if (!transcription.isNullOrBlank()) {
                                     Text(
                                         text = transcription,
@@ -273,9 +308,36 @@ class PracticeModeComposerManager @Inject constructor(
                                         textAlign = TextAlign.Center
                                     )
                                 }
-                            }
 
-                            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                                androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+
+                        val activeNote = noteState.value?.currentNote
+                        if (activeNote?.isMarkedForReview == true) {
+                            @OptIn(ExperimentalMaterial3Api::class)
+                            AssistChip(
+                                onClick = {
+                                    aiNotesNavigationState.focusedNoteId.value = activeNote.id
+                                    topModeProvider.modeModel.value = Mode.AiNoteReview
+                                },
+                                label = { Text("🚩 Marked for review") },
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            )
+                        } else if (activeNote?.aiSuggestionStatus == AbstractNote.AI_STATUS_PENDING) {
+                            @OptIn(ExperimentalMaterial3Api::class)
+                            AssistChip(
+                                onClick = {
+                                    aiNotesNavigationState.focusedNoteId.value = activeNote.id
+                                    topModeProvider.modeModel.value = Mode.AiNoteReview
+                                },
+                                label = { Text("✨ Improvement available") },
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            )
                         }
 
                         // Info icon in top-right corner
@@ -387,6 +449,7 @@ class PracticeModeComposerManager @Inject constructor(
                             // BACK button (top)
                             NTapButton(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
+                                onTap = { stateModel.postponePlaybackRepeat() },
                                 onNTap = {
                                     stateModel.undo()
                                 },
@@ -407,6 +470,7 @@ class PracticeModeComposerManager @Inject constructor(
                             // POSTPONE button (bottom)
                             NTapButton(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
+                                onTap = { stateModel.postponePlaybackRepeat() },
                                 onNTap = {
                                     stateModel.postponeNote(shouldQueue = true)
                                 },
@@ -431,7 +495,7 @@ class PracticeModeComposerManager @Inject constructor(
                     }
                 }
 
-                // BOTTOM RIGHT BUTTON
+                // BOTTOM RIGHT BUTTON(S): MARK (top) + DELETE (bottom) in Practicing mode
                 when (practiceMode) {
                     PracticeMode.Recording -> {
                         SaveButtonForPendingNotePartRecording(
@@ -445,9 +509,27 @@ class PracticeModeComposerManager @Inject constructor(
                         )
                     }
 
-                    PracticeMode.Deleting,
-                    PracticeMode.Practicing -> {
+                    PracticeMode.Deleting -> {
                         DeleteButton(buttonModifier, onDeleteTap, practiceMode)
+                    }
+
+                    PracticeMode.Practicing -> {
+                        val isMarked = noteState.value?.currentNote?.isMarkedForReview == true
+                        Column(
+                            modifier = bottomButtonModifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MarkButton(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                isMarked = isMarked,
+                                onMarkTap = onMarkTap
+                            )
+                            DeleteButton(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                onDeleteTap = onDeleteTap,
+                                mode = practiceMode
+                            )
+                        }
                     }
                 }
             }
@@ -509,6 +591,33 @@ class PracticeModeComposerManager @Inject constructor(
     }
 
     @Composable
+    private fun MarkButton(
+        modifier: Modifier,
+        isMarked: Boolean,
+        onMarkTap: () -> Unit,
+    ) {
+        NTapButton(
+            modifier = modifier,
+            onTap = { stateModel.postponePlaybackRepeat() },
+            onNTap = onMarkTap,
+            colors = if (isMarked) ButtonStyles.ImportantButtonColor() else ButtonStyles.MediumImportanceButtonColor()
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (isMarked) "🚩 Marked" else "Mark",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = if (isMarked) "Double tap to unmark" else "Double tap to mark",
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+
+    @Composable
     private fun DeleteButton(
         modifier: Modifier,
         onDeleteTap: () -> Unit,
@@ -516,6 +625,7 @@ class PracticeModeComposerManager @Inject constructor(
     ) {
         NTapButton(
             modifier = modifier,
+            onTap = { stateModel.postponePlaybackRepeat() },
             onNTap = {
                 interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
                 if (mode == PracticeMode.Deleting) {
@@ -576,15 +686,17 @@ fun NTapButton(
     onNTap: () -> Unit,
     modifier: Modifier = Modifier,
     colors: ButtonColors = ButtonStyles.MediumImportanceButtonColor(),
+    onTap: () -> Unit = {},
     content: @Composable RowScope.() -> Unit
 ) {
-    var tapCount = 0
-    var previousTapTimeMillis = 0L
+    var tapCount by remember { mutableStateOf(0) }
+    var previousTapTimeMillis by remember { mutableStateOf(0L) }
     val maxTimeBetweenTapsMillis = 1000
     FilledTonalButton(
         modifier = modifier,
         shape = RoundedCornerShape(28.dp),
         onClick = {
+            onTap()
             val currentTime = SystemClock.uptimeMillis()
             if (currentTime - previousTapTimeMillis <= maxTimeBetweenTapsMillis) {
                 tapCount++

@@ -51,6 +51,8 @@ class ExternalClickCounter
 
     fun handleRhythmUiTaps(eventTimeMs: Long, ignoredMaxGapMs: Long): Boolean {
         val handler = practiceModeHandler
+        // Postpone automatic Q/A playback repeat right away so menu tap TTS never overlaps.
+        handler.postponePlaybackRepeat()
         currentJob?.cancel()
         currentJob = null
         var pressGroupInstanceDataLocal = pressGroupInstanceData
@@ -81,6 +83,7 @@ class ExternalClickCounter
 
             // Handle click-to-keep-awake mode first.
             if (pressGroupInstanceDataLocal.isInClickToKeepAwakeMode) {
+                handler.postponePlaybackRepeat()
                 TtsSpeaker.speak("awake")
                 clickToKeepAwakeProvider.disableOneClickToStayAwakeMode()
                 return@launch
@@ -92,13 +95,30 @@ class ExternalClickCounter
         return true
     }
 
+    companion object {
+        const val MAX_COMMAND_COUNT = 8
+
+        fun commandAnnouncement(command: Int): String = when (command) {
+            1 -> "good"
+            2 -> "bad"
+            3 -> "back"
+            4 -> "postpone"
+            5 -> "mark"
+            6 -> "delete"
+            7 -> "easy"
+            8 -> "hard"
+            else -> "unknown command"
+        }
+    }
+
     private fun processTapGroup(tapCount: Int, handler: PracticeModeStateHandler) {
         when {
             tapCount == 1 -> {
                 // Single tap -> increment current slow click count, and voice it
                 var newCount = pendingCommandCount + 1
-                if (newCount > 7) newCount = 1
+                if (newCount > MAX_COMMAND_COUNT) newCount = 1
                 pendingCommandCount = newCount
+                handler.postponePlaybackRepeat()
                 announcePendingCommand()
             }
             tapCount == 2 -> {
@@ -111,23 +131,14 @@ class ExternalClickCounter
             tapCount >= 3 -> {
                 // Triple tap -> reset
                 pendingCommandCount = 0
+                handler.postponePlaybackRepeat()
                 TtsSpeaker.speak("cancelled")
             }
         }
     }
 
     private fun announcePendingCommand() {
-        val message = when (pendingCommandCount) {
-            1 -> "good"
-            2 -> "again"
-            3 -> "back"
-            4 -> "postpone"
-            5 -> "delete"
-            6 -> "easy"
-            7 -> "hard"
-            else -> "unknown command"
-        }
-        TtsSpeaker.speak(message)
+        TtsSpeaker.speak(commandAnnouncement(pendingCommandCount))
     }
 
     private fun executePendingCommand(handler: PracticeModeStateHandler) {
@@ -141,7 +152,7 @@ class ExternalClickCounter
             }
             2 -> {
                 handler.proceedWithGrade(1)
-                "again"
+                "bad"
             }
             3 -> {
                 handler.undo()
@@ -152,14 +163,22 @@ class ExternalClickCounter
                 "postponed"
             }
             5 -> {
+                handler.postponePlaybackRepeat()
+                when (handler.toggleMarkCurrentNoteForReview()) {
+                    true -> "marked"
+                    false -> "unmarked"
+                    null -> "no note to mark"
+                }
+            }
+            6 -> {
                 handler.deleteNote()
                 "deleted, double tap to continue"
             }
-            6 -> {
+            7 -> {
                 handler.proceedWithGrade(5)
                 "easy"
             }
-            7 -> {
+            8 -> {
                 handler.proceedWithGrade(2)
                 "hard"
             }

@@ -9,10 +9,16 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.md.modesetters.*
+import com.md.workers.AiSuggestionEvents
+import com.md.workers.GeminiConfigStore
 import com.md.workers.IncrementalBackupManager
 import com.md.workers.IncrementalBackupPreferences
 import com.md.composeModes.ComposeModeSetter
@@ -26,6 +32,7 @@ import com.md.viewmodel.InteractionType
 import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.scopes.ActivityScoped
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 
@@ -99,6 +106,36 @@ class SpacedRepeaterActivity
         remoteInputDeviceManager.get().register()
 
         checkPermission()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                AiSuggestionEvents.batchLandedFlow.collect { count ->
+                    // dbChangedVersion (bumped by notifyBatchLanded) already refreshes in-memory decks.
+                    if (GeminiConfigStore.isImprovementChimeEnabled(this@SpacedRepeaterActivity)) {
+                        improvementChimeTone()
+                    }
+                    Toast.makeText(
+                        this@SpacedRepeaterActivity,
+                        "$count new note improvement${if (count == 1) "" else "s"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            AiSuggestionEvents.dbChangedVersion.collect { version ->
+                if (version > 0L) {
+                    deckLoadManager.get().refreshAiFieldsInMemory()
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            AiSuggestionEvents.notesInsertedFlow.collect { insertedIds ->
+                deckLoadManager.get().addInsertedNotesToQueues(insertedIds)
+            }
+        }
     }
 
     public override fun onResume() {

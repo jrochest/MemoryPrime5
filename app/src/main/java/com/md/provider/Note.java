@@ -62,7 +62,7 @@ public final class Note extends AbstractNote implements BaseColumns, Cloneable {
     }
 
     public Note clone() {
-        return new Note(grade, id, question, answer, questionTranscript, answerTranscript,
+        Note cloned = new Note(grade, id, question, answer, questionTranscript, answerTranscript,
                 questionTranscriptConfidence, answerTranscriptConfidence,
                 questionTranscriptAttempted, answerTranscriptAttempted,
                 categoryAkaDeckId, unseen,
@@ -70,7 +70,30 @@ public final class Note extends AbstractNote implements BaseColumns, Cloneable {
                 easiness, acq_reps, ret_reps, lapses, acq_reps_since_lapse,
                 ret_reps_since_lapse, last_rep, next_rep,
                 fsrsStability, fsrsDifficulty, fsrsState);
-
+        cloned.questionTranscriptFailCount = questionTranscriptFailCount;
+        cloned.answerTranscriptFailCount = answerTranscriptFailCount;
+        cloned.questionTranscriptGeneratedAt = questionTranscriptGeneratedAt;
+        cloned.answerTranscriptGeneratedAt = answerTranscriptGeneratedAt;
+        cloned.questionTranscriptModel = questionTranscriptModel;
+        cloned.answerTranscriptModel = answerTranscriptModel;
+        cloned.questionAudioUpdatedAt = questionAudioUpdatedAt;
+        cloned.answerAudioUpdatedAt = answerAudioUpdatedAt;
+        cloned.aiIsDubious = aiIsDubious;
+        cloned.aiDubiousReason = aiDubiousReason;
+        cloned.aiSuggestedQuestion = aiSuggestedQuestion;
+        cloned.aiSuggestedAnswer = aiSuggestedAnswer;
+        cloned.aiSuggestionStatus = aiSuggestionStatus;
+        cloned.useTtsForQuestion = useTtsForQuestion;
+        cloned.useTtsForAnswer = useTtsForAnswer;
+        cloned.aiReviewedAt = aiReviewedAt;
+        cloned.aiReviewModel = aiReviewModel;
+        cloned.postponedAt = postponedAt;
+        cloned.aiFeedback = aiFeedback;
+        cloned.aiOriginalSuggestedQuestion = aiOriginalSuggestedQuestion;
+        cloned.aiOriginalSuggestedAnswer = aiOriginalSuggestedAnswer;
+        cloned.aiDecidedAt = aiDecidedAt;
+        cloned.markedForReviewAt = markedForReviewAt;
+        return cloned;
     }
 
     @Override

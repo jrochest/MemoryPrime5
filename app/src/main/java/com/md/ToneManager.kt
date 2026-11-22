@@ -9,6 +9,8 @@ interface ToneManager {
 
     fun lowVolumePrimeSpeakerTone()
 
+    fun improvementChimeTone()
+
     fun maybeStartTone(context: Context)
     fun maybeStopTone()
 }

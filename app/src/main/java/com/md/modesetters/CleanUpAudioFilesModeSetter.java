@@ -129,7 +129,7 @@ public class CleanUpAudioFilesModeSetter extends ModeSetter {
 		// Call on background thread only!!!
 		int missingFileCount = 0;
 		for (String goodFile : mGoodFiles) {
-			if (goodFile == null) {
+			if (goodFile == null || goodFile.trim().isEmpty()) {
 				continue;
 			}
 			final String filePathString = AudioPlayer.sanitizePath(goodFile);

@@ -83,12 +83,47 @@ class RevisionQueue
 
     }
 
+    fun getAllNoteIds(): List<Int> = notesToReview.map { it.id }
+
+    fun refreshAiFieldsFrom(freshById: Map<Int, Note>) {
+        for (note in notesToReview) {
+            val fresh = freshById[note.id] ?: continue
+            note.questionTranscript = fresh.questionTranscript
+            note.answerTranscript = fresh.answerTranscript
+            note.questionTranscriptConfidence = fresh.questionTranscriptConfidence
+            note.answerTranscriptConfidence = fresh.answerTranscriptConfidence
+            note.questionTranscriptGeneratedAt = fresh.questionTranscriptGeneratedAt
+            note.answerTranscriptGeneratedAt = fresh.answerTranscriptGeneratedAt
+            note.questionTranscriptModel = fresh.questionTranscriptModel
+            note.answerTranscriptModel = fresh.answerTranscriptModel
+            note.isAiIsDubious = fresh.isAiIsDubious
+            note.aiDubiousReason = fresh.aiDubiousReason
+            note.aiSuggestedQuestion = fresh.aiSuggestedQuestion
+            note.aiSuggestedAnswer = fresh.aiSuggestedAnswer
+            note.aiSuggestionStatus = fresh.aiSuggestionStatus
+            note.isUseTtsForQuestion = fresh.isUseTtsForQuestion
+            note.isUseTtsForAnswer = fresh.isUseTtsForAnswer
+            note.aiReviewedAt = fresh.aiReviewedAt
+            note.aiReviewModel = fresh.aiReviewModel
+            note.postponedAt = fresh.postponedAt
+            note.aiFeedback = fresh.aiFeedback
+            note.aiOriginalSuggestedQuestion = fresh.aiOriginalSuggestedQuestion
+            note.aiOriginalSuggestedAnswer = fresh.aiOriginalSuggestedAnswer
+            note.aiDecidedAt = fresh.aiDecidedAt
+            note.markedForReviewAt = fresh.markedForReviewAt
+        }
+    }
+
 
     suspend fun preload() {
         val preloadAble = notesToReview.getOrNull(1) ?: return
         try {
-            audioPlayer.preload(preloadAble.question)
-            audioPlayer.preload(preloadAble.answer)
+            if (!preloadAble.isUseTtsForQuestion && !preloadAble.question.isNullOrBlank()) {
+                audioPlayer.preload(preloadAble.question)
+            }
+            if (!preloadAble.isUseTtsForAnswer && !preloadAble.answer.isNullOrBlank()) {
+                audioPlayer.preload(preloadAble.answer)
+            }
         } catch (e: Exception) {
             // Preloading is best-effort; a corrupt file is reported when it is played.
             e.printStackTrace()

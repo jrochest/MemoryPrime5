@@ -1,0 +1,225 @@
+package com.md
+
+import com.md.modesetters.PlaybackRepeatCoordinator
+import com.md.provider.AbstractNote
+import com.md.provider.Note
+import com.md.workers.GeminiNoteWorker
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AiNoteFeaturesTest {
+
+    private fun makeTestNote(): Note {
+        val note = Note("123.m4a", "456.m4a", 1)
+        note.id = 42
+        note.questionTranscript = "Original question transcript"
+        note.answerTranscript = "Original answer transcript"
+        note.aiSuggestedQuestion = "Improved question"
+        note.aiSuggestedAnswer = "Improved answer"
+        return note
+    }
+
+    @Test
+    fun effectiveText_returnsOriginalTranscriptUnlessApproved() {
+        val note = makeTestNote()
+
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_NONE
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Original answer transcript", note.effectiveAnswerText)
+
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_PENDING
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Original answer transcript", note.effectiveAnswerText)
+
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_DISMISSED
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Original answer transcript", note.effectiveAnswerText)
+    }
+
+    @Test
+    fun effectiveText_returnsSuggestedWhenApprovedAndNonBlank() {
+        val note = makeTestNote()
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
+
+        assertEquals("Improved question", note.effectiveQuestionText)
+        assertEquals("Improved answer", note.effectiveAnswerText)
+    }
+
+    @Test
+    fun effectiveText_fallsBackToOriginalWhenApprovedSuggestionBlank() {
+        val note = makeTestNote()
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
+        note.aiSuggestedQuestion = "   "
+        note.aiSuggestedAnswer = null
+
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Original answer transcript", note.effectiveAnswerText)
+    }
+
+    @Test
+    fun noteClone_preservesAllAiAndPostponedFields() {
+        val note = makeTestNote().apply {
+            isAiIsDubious = true
+            aiDubiousReason = "Too many items"
+            aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
+            isUseTtsForQuestion = true
+            isUseTtsForAnswer = false
+            aiReviewedAt = 1_795_000_000_000L
+            aiReviewModel = "antigravity-gemini-4-neon"
+            postponedAt = 1_795_100_000_000L
+            questionTranscriptModel = "mlx-whisper-large-v3-turbo-mac"
+            answerTranscriptModel = "gemini-3.8-flash"
+            aiFeedback = "Keep phrase hint open-ended"
+            aiOriginalSuggestedQuestion = "Original AI question"
+            aiOriginalSuggestedAnswer = "Original AI answer"
+            aiDecidedAt = 1_795_200_000_000L
+            markedForReviewAt = 1_795_300_000_000L
+        }
+
+        val cloned = note.clone()
+        assertTrue(cloned.isAiIsDubious)
+        assertEquals("Too many items", cloned.aiDubiousReason)
+        assertEquals("Improved question", cloned.aiSuggestedQuestion)
+        assertEquals("Improved answer", cloned.aiSuggestedAnswer)
+        assertEquals(AbstractNote.AI_STATUS_APPROVED, cloned.aiSuggestionStatus)
+        assertTrue(cloned.isUseTtsForQuestion)
+        assertFalse(cloned.isUseTtsForAnswer)
+        assertEquals(1_795_000_000_000L, cloned.aiReviewedAt)
+        assertEquals("antigravity-gemini-4-neon", cloned.aiReviewModel)
+        assertEquals(1_795_100_000_000L, cloned.postponedAt)
+        assertEquals("mlx-whisper-large-v3-turbo-mac", cloned.questionTranscriptModel)
+        assertEquals("gemini-3.8-flash", cloned.answerTranscriptModel)
+        assertEquals("Keep phrase hint open-ended", cloned.aiFeedback)
+        assertEquals("Original AI question", cloned.aiOriginalSuggestedQuestion)
+        assertEquals("Original AI answer", cloned.aiOriginalSuggestedAnswer)
+        assertEquals(1_795_200_000_000L, cloned.aiDecidedAt)
+        assertEquals(1_795_300_000_000L, cloned.markedForReviewAt)
+        assertTrue(cloned.isMarkedForReview)
+    }
+
+    @Test
+    fun tapCommandMapping_hasBadAndMarkInExpectedPositions() {
+        assertEquals(8, ExternalClickCounter.MAX_COMMAND_COUNT)
+        assertEquals("good", ExternalClickCounter.commandAnnouncement(1))
+        assertEquals("bad", ExternalClickCounter.commandAnnouncement(2))
+        assertEquals("back", ExternalClickCounter.commandAnnouncement(3))
+        assertEquals("postpone", ExternalClickCounter.commandAnnouncement(4))
+        assertEquals("mark", ExternalClickCounter.commandAnnouncement(5))
+        assertEquals("delete", ExternalClickCounter.commandAnnouncement(6))
+        assertEquals("easy", ExternalClickCounter.commandAnnouncement(7))
+        assertEquals("hard", ExternalClickCounter.commandAnnouncement(8))
+    }
+
+    @Test
+    fun extractOutputText_supportsOutputTextField() {
+        val resp = JSONObject().put("output_text", "{\"isDubious\":false}")
+        assertEquals("{\"isDubious\":false}", GeminiNoteWorker.extractOutputTextFromInteraction(resp))
+    }
+
+    @Test
+    fun extractOutputText_supportsStepsModelOutput() {
+        val step = JSONObject()
+            .put("type", "model_output")
+            .put(
+                "content",
+                JSONArray().put(
+                    JSONObject()
+                        .put("type", "text")
+                        .put("text", "{\"questionTranscript\":\"Hello\"}")
+                )
+            )
+        val resp = JSONObject().put("steps", JSONArray().put(step))
+        assertEquals("{\"questionTranscript\":\"Hello\"}", GeminiNoteWorker.extractOutputTextFromInteraction(resp))
+    }
+
+    @Test
+    fun extractOutputText_supportsLegacyOutputsArray() {
+        val resp = JSONObject().put(
+            "outputs",
+            JSONArray().put(
+                JSONObject()
+                    .put("type", "text")
+                    .put("text", "{\"answerTranscript\":\"World\"}")
+            )
+        )
+        assertEquals("{\"answerTranscript\":\"World\"}", GeminiNoteWorker.extractOutputTextFromInteraction(resp))
+    }
+
+    @Test
+    fun extractOutputText_throwsWhenEmpty() {
+        assertThrows(IllegalStateException::class.java) {
+            GeminiNoteWorker.extractOutputTextFromInteraction(JSONObject())
+        }
+    }
+
+    @Test
+    fun stripMarkdownJsonFences_cleansCodeBlocks() {
+        val fenced = "```json\n{\"a\": 1}\n```"
+        assertEquals("{\"a\": 1}", GeminiNoteWorker.stripMarkdownJsonFences(fenced))
+
+        val plainFenced = "```\n{\"b\": 2}\n```"
+        assertEquals("{\"b\": 2}", GeminiNoteWorker.stripMarkdownJsonFences(plainFenced))
+
+        val plain = "  {\"c\": 3}  "
+        assertEquals("{\"c\": 3}", GeminiNoteWorker.stripMarkdownJsonFences(plain))
+    }
+
+    @Test
+    fun playbackRepeatCoordinator_usesDefaultDelayWithoutClicks() {
+        var now = 1_000L
+        val coordinator = PlaybackRepeatCoordinator(clockMs = { now })
+
+        assertFalse(coordinator.isPostponedNow())
+        assertEquals(2_000L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+
+        now = 2_500L
+        assertEquals(500L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+
+        now = 3_000L
+        assertEquals(0L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+    }
+
+    @Test
+    fun playbackRepeatCoordinator_postponesRepeatBy10SecondsOnClicksAndSlidesForward() {
+        var now = 1_000L
+        val coordinator = PlaybackRepeatCoordinator(clockMs = { now })
+
+        // Playback finished at t=1000; click arrives at t=2500 -> postpone until t=12500.
+        now = 2_500L
+        coordinator.postponeAfterClick()
+        assertTrue(coordinator.isPostponedNow())
+        assertEquals(10_000L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+
+        // Another menu click arrives at t=5000 -> slides postpone window to t=15000.
+        now = 5_000L
+        coordinator.postponeAfterClick()
+        assertEquals(10_000L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+
+        // At t=14999 still postponed; at t=15000 repeat may resume.
+        now = 14_999L
+        assertTrue(coordinator.isPostponedNow())
+        assertEquals(1L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+
+        now = 15_000L
+        assertFalse(coordinator.isPostponedNow())
+        assertEquals(0L, coordinator.remainingWaitMs(playbackFinishedAtMs = 1_000L))
+    }
+
+    @Test
+    fun playbackRepeatCoordinator_clearForNewNotePartCancelsPostponement() {
+        var now = 5_000L
+        val coordinator = PlaybackRepeatCoordinator(clockMs = { now })
+
+        coordinator.postponeAfterClick()
+        assertTrue(coordinator.isPostponedNow())
+
+        coordinator.clearForNewNotePart()
+        assertFalse(coordinator.isPostponedNow())
+        assertEquals(2_000L, coordinator.remainingWaitMs(playbackFinishedAtMs = 5_000L))
+    }
+}

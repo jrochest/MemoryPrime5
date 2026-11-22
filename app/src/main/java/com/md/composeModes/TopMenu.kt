@@ -14,9 +14,11 @@ import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -25,6 +27,7 @@ import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,13 +37,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.md.DbNoteEditor
 import com.md.FocusedQueueStateModel
 import com.md.RestoreFromIncrementalDirectoryManager
 import com.md.modesetters.TtsSpeaker
 import com.md.viewmodel.TopModeFlowProvider
+import com.md.workers.AiSuggestionEvents
 import com.md.workers.BackupPasswordStore
 import com.md.workers.IncrementalBackupManager
 import com.md.workers.IncrementalBackupPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TopMenu(
@@ -51,6 +58,19 @@ fun TopMenu(
     ) {
     val mode = topModeFlowProvider.modeModel.collectAsState()
     var showMenu by remember { mutableStateOf(false) }
+    val dbVersion by AiSuggestionEvents.dbChangedVersion.collectAsState()
+    var markedAiCount by remember { mutableStateOf(0) }
+    var pendingAiCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(dbVersion, mode.value) {
+        val counts = withContext(Dispatchers.IO) {
+            val editor = DbNoteEditor.instance
+            (editor?.getMarkedForReviewCount() ?: 0) to (editor?.getPendingAiReviewCount() ?: 0)
+        }
+        markedAiCount = counts.first
+        pendingAiCount = counts.second
+    }
+    val totalAiBadgeCount = markedAiCount + pendingAiCount
 
     data class NavItem(
         val mode: Mode?,
@@ -103,17 +123,46 @@ fun TopMenu(
             }
             // More / overflow item
             NavigationBarItem(
-                selected = false,
+                selected = mode.value == Mode.AiNoteReview || mode.value == Mode.RecentlyPostponed || mode.value == Mode.Settings,
                 onClick = { showMenu = !showMenu },
                 icon = {
-                    Icon(
-                        imageVector = Icons.Default.MoreHoriz,
-                        contentDescription = "More",
-                    )
+                    @OptIn(ExperimentalMaterial3Api::class)
+                    BadgedBox(
+                        badge = {
+                            if (totalAiBadgeCount > 0) {
+                                Badge { Text(totalAiBadgeCount.toString()) }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = "More",
+                        )
+                    }
                     DropdownMenu(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false }
                     ) {
+                        DropdownMenuItem(
+                            text = {
+                                val suffix = buildList {
+                                    if (markedAiCount > 0) add("$markedAiCount marked")
+                                    if (pendingAiCount > 0) add("$pendingAiCount pending")
+                                }.joinToString(", ")
+                                Text(if (suffix.isNotEmpty()) "AI Notes ($suffix)" else "AI Notes")
+                            },
+                            onClick = {
+                                topModeFlowProvider.modeModel.value = Mode.AiNoteReview
+                                showMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Recently Postponed") },
+                            onClick = {
+                                topModeFlowProvider.modeModel.value = Mode.RecentlyPostponed
+                                showMenu = false
+                            }
+                        )
                         DropdownMenuItem({ Text("Backup") }, onClick = {
                             topModeFlowProvider.modeModel.value = Mode.Backup
                             showMenu = false

@@ -56,7 +56,9 @@ enum class Mode {
     Search,
     HighFidelityModel,
     TranscriptionStats,
-    ManualTranscription
+    ManualTranscription,
+    AiNoteReview,
+    RecentlyPostponed
 }
 
 @ActivityScoped
@@ -73,6 +75,8 @@ class ComposeModeSetter @Inject constructor(
     private val highFidelityModelComposeManager: HighFidelityModelComposeManager,
     private val transcriptionStatsComposeManager: TranscriptionStatsComposeManager,
     private val manualTranscriptionComposeManager: ManualTranscriptionComposeManager,
+    private val aiNotesComposeManager: AiNotesComposeManager,
+    private val recentlyPostponedComposeManager: RecentlyPostponedComposeManager,
 
     private val settingsModeComposeManager: SettingsModeComposeManager,
     private val practiceModeComposerManager: PracticeModeComposerManager,
@@ -216,6 +220,14 @@ class ComposeModeSetter @Inject constructor(
 
                                         Mode.ManualTranscription -> {
                                             manualTranscriptionComposeManager.compose()
+                                        }
+
+                                        Mode.AiNoteReview -> {
+                                            aiNotesComposeManager.compose()
+                                        }
+
+                                        Mode.RecentlyPostponed -> {
+                                            recentlyPostponedComposeManager.compose()
                                         }
 
                                         else -> {}

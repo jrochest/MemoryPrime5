@@ -61,6 +61,31 @@ public class AbstractNote {
 	public static final String ANSWER_TRANSCRIPT_MODEL = "answer_transcript_model";
 	public static final String QUESTION_AUDIO_UPDATED_AT = "question_audio_updated_at";
 	public static final String ANSWER_AUDIO_UPDATED_AT = "answer_audio_updated_at";
+	public static final String AI_IS_DUBIOUS = "ai_is_dubious";
+	public static final String AI_DUBIOUS_REASON = "ai_dubious_reason";
+	public static final String AI_SUGGESTED_QUESTION = "ai_suggested_question";
+	public static final String AI_SUGGESTED_ANSWER = "ai_suggested_answer";
+	public static final String AI_SUGGESTION_STATUS = "ai_suggestion_status";
+	public static final String USE_TTS_FOR_QUESTION = "use_tts_for_question";
+	public static final String USE_TTS_FOR_ANSWER = "use_tts_for_answer";
+	public static final String AI_REVIEWED_AT = "ai_reviewed_at";
+	public static final String AI_REVIEW_MODEL = "ai_review_model";
+	public static final String POSTPONED_AT = "postponed_at";
+	/** Free-text reason the user gave when approving, editing, or dismissing a suggestion. */
+	public static final String AI_FEEDBACK = "ai_feedback";
+	/** The AI's suggestion as first staged, kept so later user edits can be compared against it. */
+	public static final String AI_ORIGINAL_SUGGESTED_QUESTION = "ai_original_suggested_question";
+	public static final String AI_ORIGINAL_SUGGESTED_ANSWER = "ai_original_suggested_answer";
+	/** When the user last approved, edited, or dismissed the suggestion (epoch ms). */
+	public static final String AI_DECIDED_AT = "ai_decided_at";
+	/** When the user marked this note during practice for Antigravity review (epoch ms, 0 = not marked). */
+	public static final String MARKED_FOR_REVIEW_AT = "marked_for_review_at";
+
+	public static final int AI_STATUS_NONE = 0;
+	public static final int AI_STATUS_PENDING = 1;
+	public static final int AI_STATUS_APPROVED = 2;
+	public static final int AI_STATUS_DISMISSED = 3;
+
 	protected int grade;
 
 	// TODO did you ever do the population of one of these from the database.
@@ -91,6 +116,65 @@ public class AbstractNote {
 	protected String answerTranscriptModel;
 	protected long questionAudioUpdatedAt;
 	protected long answerAudioUpdatedAt;
+	protected boolean aiIsDubious;
+	protected String aiDubiousReason;
+	protected String aiSuggestedQuestion;
+	protected String aiSuggestedAnswer;
+	protected int aiSuggestionStatus;
+	protected boolean useTtsForQuestion;
+	protected boolean useTtsForAnswer;
+	protected long aiReviewedAt;
+	protected String aiReviewModel;
+	protected long postponedAt;
+	protected String aiFeedback;
+	protected String aiOriginalSuggestedQuestion;
+	protected String aiOriginalSuggestedAnswer;
+	protected long aiDecidedAt;
+	protected long markedForReviewAt;
+
+	public long getMarkedForReviewAt() {
+		return markedForReviewAt;
+	}
+
+	public void setMarkedForReviewAt(long markedForReviewAt) {
+		this.markedForReviewAt = markedForReviewAt;
+	}
+
+	public boolean isMarkedForReview() {
+		return markedForReviewAt > 0L;
+	}
+
+	public String getAiFeedback() {
+		return aiFeedback;
+	}
+
+	public void setAiFeedback(String aiFeedback) {
+		this.aiFeedback = aiFeedback;
+	}
+
+	public String getAiOriginalSuggestedQuestion() {
+		return aiOriginalSuggestedQuestion;
+	}
+
+	public void setAiOriginalSuggestedQuestion(String aiOriginalSuggestedQuestion) {
+		this.aiOriginalSuggestedQuestion = aiOriginalSuggestedQuestion;
+	}
+
+	public String getAiOriginalSuggestedAnswer() {
+		return aiOriginalSuggestedAnswer;
+	}
+
+	public void setAiOriginalSuggestedAnswer(String aiOriginalSuggestedAnswer) {
+		this.aiOriginalSuggestedAnswer = aiOriginalSuggestedAnswer;
+	}
+
+	public long getAiDecidedAt() {
+		return aiDecidedAt;
+	}
+
+	public void setAiDecidedAt(long aiDecidedAt) {
+		this.aiDecidedAt = aiDecidedAt;
+	}
 
 	protected int categoryAkaDeckId;
 	protected boolean unseen;
@@ -244,6 +328,100 @@ public class AbstractNote {
 
 	public void setAnswerAudioUpdatedAt(long answerAudioUpdatedAt) {
 		this.answerAudioUpdatedAt = answerAudioUpdatedAt;
+	}
+
+	public boolean isAiIsDubious() {
+		return aiIsDubious;
+	}
+
+	public void setAiIsDubious(boolean aiIsDubious) {
+		this.aiIsDubious = aiIsDubious;
+	}
+
+	public String getAiDubiousReason() {
+		return aiDubiousReason;
+	}
+
+	public void setAiDubiousReason(String aiDubiousReason) {
+		this.aiDubiousReason = aiDubiousReason;
+	}
+
+	public String getAiSuggestedQuestion() {
+		return aiSuggestedQuestion;
+	}
+
+	public void setAiSuggestedQuestion(String aiSuggestedQuestion) {
+		this.aiSuggestedQuestion = aiSuggestedQuestion;
+	}
+
+	public String getAiSuggestedAnswer() {
+		return aiSuggestedAnswer;
+	}
+
+	public void setAiSuggestedAnswer(String aiSuggestedAnswer) {
+		this.aiSuggestedAnswer = aiSuggestedAnswer;
+	}
+
+	public int getAiSuggestionStatus() {
+		return aiSuggestionStatus;
+	}
+
+	public void setAiSuggestionStatus(int aiSuggestionStatus) {
+		this.aiSuggestionStatus = aiSuggestionStatus;
+	}
+
+	public boolean isUseTtsForQuestion() {
+		return useTtsForQuestion;
+	}
+
+	public void setUseTtsForQuestion(boolean useTtsForQuestion) {
+		this.useTtsForQuestion = useTtsForQuestion;
+	}
+
+	public boolean isUseTtsForAnswer() {
+		return useTtsForAnswer;
+	}
+
+	public void setUseTtsForAnswer(boolean useTtsForAnswer) {
+		this.useTtsForAnswer = useTtsForAnswer;
+	}
+
+	public long getAiReviewedAt() {
+		return aiReviewedAt;
+	}
+
+	public void setAiReviewedAt(long aiReviewedAt) {
+		this.aiReviewedAt = aiReviewedAt;
+	}
+
+	public String getAiReviewModel() {
+		return aiReviewModel;
+	}
+
+	public void setAiReviewModel(String aiReviewModel) {
+		this.aiReviewModel = aiReviewModel;
+	}
+
+	public long getPostponedAt() {
+		return postponedAt;
+	}
+
+	public void setPostponedAt(long postponedAt) {
+		this.postponedAt = postponedAt;
+	}
+
+	public String getEffectiveQuestionText() {
+		if (aiSuggestionStatus == AI_STATUS_APPROVED && aiSuggestedQuestion != null && !aiSuggestedQuestion.trim().isEmpty()) {
+			return aiSuggestedQuestion;
+		}
+		return questionTranscript;
+	}
+
+	public String getEffectiveAnswerText() {
+		if (aiSuggestionStatus == AI_STATUS_APPROVED && aiSuggestedAnswer != null && !aiSuggestedAnswer.trim().isEmpty()) {
+			return aiSuggestedAnswer;
+		}
+		return answerTranscript;
 	}
 
 	public int getCategoryAkaDeckId() {

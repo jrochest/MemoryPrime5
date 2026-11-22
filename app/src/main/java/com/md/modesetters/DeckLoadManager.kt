@@ -42,6 +42,63 @@ class DeckLoadManager @Inject constructor(
         }
     }
 
+    suspend fun refreshAiFieldsInMemory() {
+        val editor = DbNoteEditor.instance ?: return
+        val currentDecks = decks.value ?: return
+        val allIds = currentDecks.flatMap { it.revisionQueue.getAllNoteIds() }.toMutableSet()
+        val activeNoteId = currentNotePartManager.noteStateFlow.value?.currentNote?.id
+        if (activeNoteId != null) {
+            allIds.add(activeNoteId)
+        }
+        if (allIds.isEmpty()) return
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        val freshById = withContext(Dispatchers.IO) {
+            editor.getNotesByIds(allIds)
+        }
+        // Refresh the on-screen note BEFORE mutating queue entries in place: the current
+        // note is usually the same object as its queue entry, so updating the queue first
+        // would make the change look like a no-op and the card would never redraw.
+        if (activeNoteId != null) {
+            freshById[activeNoteId]?.let { fresh ->
+                currentNotePartManager.refreshCurrentNoteIfMatches(fresh)
+            }
+        }
+        for (deck in currentDecks) {
+            deck.revisionQueue.refreshAiFieldsFrom(freshById)
+        }
+        android.util.Log.i(
+            "DeckLoadManager",
+            "refreshAiFieldsInMemory: ${allIds.size} notes in ${android.os.SystemClock.elapsedRealtime() - startMs} ms"
+        )
+    }
+
+    suspend fun addInsertedNotesToQueues(noteIds: List<Int>) {
+        if (noteIds.isEmpty()) return
+        val editor = DbNoteEditor.instance ?: return
+        val currentDecks = decks.value ?: return
+        val insertedById = withContext(Dispatchers.IO) {
+            editor.getNotesByIds(noteIds)
+        }
+        val deckMap = currentDecks.associateBy { it.id }
+        val updatedSizes = deckIdToDeckSize.value?.toMutableMap()
+        var addedCount = 0
+        for (id in noteIds) {
+            val note = insertedById[id] ?: continue
+            val deck = deckMap[note.categoryAkaDeckId] ?: continue
+            if (id !in deck.revisionQueue.getAllNoteIds()) {
+                deck.revisionQueue.add(note)
+                addedCount++
+                if (updatedSizes != null) {
+                    updatedSizes[deck.id] = (updatedSizes[deck.id] ?: 0) + 1
+                }
+            }
+        }
+        if (addedCount > 0 && updatedSizes != null) {
+            deckIdToDeckSize.value = updatedSizes
+        }
+        android.util.Log.i("DeckLoadManager", "addInsertedNotesToQueues: added $addedCount new notes")
+    }
+
     suspend fun refreshDeckListAndFocusFirstActiveNonemptyQueue() {
         withContext(Dispatchers.Main) {
             // Load deck just once and afterward make the in memory the source of truth and keep

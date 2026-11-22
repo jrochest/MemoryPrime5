@@ -1,40 +1,76 @@
-# Mac Audio Transcriber Pipeline
+# Mac Audio Transcriber & Antigravity Review Pipeline
 
-This script offloads the heavy audio processing from Memory Prime to your Mac, utilizing OpenAI's `whisper` for offline speech-to-text and Google's `gemma-4-26b-moe` via LM Studio to refine the transcriptions.
+These scripts run local backups, transcription, AI note review, and cumulative reporting on your Mac while keeping all personal data **outside this Git repository** at `~/MemoryPrimePrivate/` (override with `MP_DATA_DIR`).
+
+## Private Data Directory
+
+* `~/MemoryPrimePrivate/device_data/` — Pulled `memory_droid.db` and `AudioMemo/` `.m4a` files
+* `~/MemoryPrimePrivate/backups/` — Dated daily SQLite DB snapshots (`pixel_memory_droid_YYYYMMDD.db`)
+* `~/MemoryPrimePrivate/update_transcripts.json` — Default JSON payload pushed back to Android
+* `~/MemoryPrimePrivate/reviews/` — Exported chunks, `reviewed_ids.json`, `feedback_state.json`, `cumulative_report.md`, and merged payloads from Antigravity note reviews
 
 ## Prerequisites
 
-1. Have your Android device connected to your Mac via USB or Wi-Fi debugging (`adb devices` should show your device).
-2. Open **LM Studio**, load the `gemma-4-26b-moe` model, and click **"Start Server"** in the Developer tab to expose it on `http://localhost:1234/v1`.
-
-## How to Run It
-
-To run the pipeline and sync transcripts back to Memory Prime, follow these steps from the root `MemoryPrime5` folder:
-
-1. **Activate the Virtual Environment**:  
-   *(You must do this every time you open a new terminal window to run the script!)*
+1. Activate the Python virtual environment from the `MemoryPrime5` root directory:
    ```bash
    source .venv/bin/activate
    ```
+   `mlx-whisper` (`mlx-community/whisper-large-v3-turbo`) is used automatically on Apple Silicon (`--engine auto`), primed with software engineering terminology and the NATO phonetic alphabet (*Alpha, Bravo, ...*).
+2. Optionally, if using `--gemma`, start LM Studio with `gemma-4-26b-moe` on `http://localhost:1234/v1`.
 
-   * **Pull & Transcribe** (Default): Pulls data from your phone and starts processing the audio using Whisper. You can unplug your phone once transcribing begins.
-     ```bash
-     python3 scripts/mac_transcriber.py
-     ```
-   * **Push**: Pushes the generated `update_transcripts.json` back to your phone.
-     ```bash
-     python3 scripts/mac_transcriber.py push
-     ```
+## Transcription & Sync CLI (`scripts/mac_transcriber.py`)
 
-   *Optional Commands & Flags*:
-   * Add `--gemma` to the end of your run command if you want to route the transcriptions through LM Studio for refinement (e.g. `python3 scripts/mac_transcriber.py --gemma`).
-   * `python3 scripts/mac_transcriber.py update-legacy` (Finds and re-transcribes up to 15000 older flashcards that were originally transcribed using the old on-device engine)
-   * `python3 scripts/mac_transcriber.py pull` (Only extract data)
-   * `python3 scripts/mac_transcriber.py transcribe` (Only process local data)
-   * `python3 scripts/mac_transcriber.py all` (Pull, Transcribe, and Push continuously)
+* **Fast incremental nightly backup & sync (physical phone only, pulls DB + only new `.m4a` clips, saves dated DB snapshot):**
+  ```bash
+  python3 scripts/mac_transcriber.py sync-backup [--keep-snapshots 30]
+  ```
+  *(Exits with code `2` and prints `DEVICE_NOT_CONNECTED` if no physical phone is plugged in.)*
+* **Full pull & transcribe missing notes (newest first):**
+  ```bash
+  python3 scripts/mac_transcriber.py
+  ```
+* **Transcribe only (no ADB pull) with `mlx-whisper large-v3-turbo`:**
+  ```bash
+  python3 scripts/mac_transcriber.py transcribe --engine mlx --limit 50
+  ```
+* **Re-transcribe the 50 newest notes (protects `gemini-*` transcripts):**
+  ```bash
+  python3 scripts/mac_transcriber.py transcribe --engine mlx --retranscribe-recent 50
+  ```
+* **Push to device:**
+  ```bash
+  python3 scripts/mac_transcriber.py push [--physical-only] [--adb-serial <serial>] [--json <path>]
+  ```
 
-### What happens under the hood?
-1. **Extraction**: Uses ADB to pull the `memory_droid.db` and audio `.m4a` files directly from the app's internal storage.
-2. **Transcription**: Scans the database for flashcards missing transcripts and runs the audio through Whisper.
-3. **Refinement**: Sends those crude transcripts to your local Gemma 4 LM Studio server to clean up verbal stumbles.
-4. **Syncing**: Packages the refined data into a JSON file, pushes it to your device's `Downloads` folder, and broadcasts an Intent. Memory Prime catches that intent in the background, ingesting the bulk transcripts flawlessly.
+## Antigravity Note Review & Cumulative Report CLI (`scripts/mp_review.py`)
+
+Used by `.agents/skills/review-notes/SKILL.md` (both interactively and via the nightly automation):
+
+* **Check status:**
+  ```bash
+  python3 scripts/mp_review.py status
+  ```
+* **Harvest marked notes, user edits, dismissals, and "Why?" feedback (DB-only pull, skips audio):**
+  ```bash
+  python3 scripts/mp_review.py pull-feedback [--physical-only] [--adb-serial <serial>] [--db <path>] [--all] [--dry-run]
+  ```
+* **Export newest unreviewed notes in 25-note chunks:**
+  ```bash
+  python3 scripts/mp_review.py export --limit 50 --chunk-size 25 --batch-id my_batch
+  ```
+* **Merge reviewed chunks into a push payload (auto-applies revised text + TTS by default; keeps original `.m4a` audio):**
+  ```bash
+  python3 scripts/mp_review.py merge --batch-id my_batch [--clear-marked] [--stage-pending]
+  ```
+* **Update the cumulative Markdown report (`~/MemoryPrimePrivate/reviews/cumulative_report.md`):**
+  ```bash
+  python3 scripts/mp_review.py update-report --run-note "Nightly sync" --transcribed 10 --reviewed 25 --auto-applied 18
+  ```
+* **Convert approved split cards into a `createNew` TTS-only push payload:**
+  ```bash
+  python3 scripts/mp_review.py approve-splits [--splits-json <path>] [--indices 1,2]
+  ```
+* **Archive and reset the cumulative report after reviewing with Antigravity:**
+  ```bash
+  python3 scripts/mp_review.py clear-report
+  ```

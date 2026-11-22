@@ -15,7 +15,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,21 +35,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.md.DbContants
+import com.md.DbNoteEditor
 import com.md.DefaultDeckToAddNewNotesToSharedPreference
 import com.md.SpacedRepeaterActivity
 import com.md.audio.AudioCompatibilityScanner
 import com.md.modesetters.TtsSpeaker
 import com.md.viewmodel.TopModeFlowProvider
+import com.md.workers.AiSuggestionEvents
 import com.md.workers.BackupPasswordStore
+import com.md.workers.GeminiConfigStore
+import com.md.workers.GeminiNoteWorker
 import com.md.workers.IncrementalBackupManager
 import com.md.workers.IncrementalBackupPreferences
 import dagger.hilt.android.qualifiers.ActivityContext
@@ -47,6 +66,7 @@ import dagger.hilt.android.scopes.ActivityScoped
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
@@ -74,6 +94,18 @@ class SettingsModeStateModel @Inject constructor() {
     val encryptedBackupLocation3 = MutableStateFlow<String?>(null)
     val encryptedBackupLocation4 = MutableStateFlow<String?>(null)
     val encryptedBackupLocation5 = MutableStateFlow<String?>(null)
+
+    val geminiApiKeySet = MutableStateFlow(false)
+    val geminiModel = MutableStateFlow(GeminiConfigStore.DEFAULT_MODEL)
+    val geminiThinkingLevel = MutableStateFlow(GeminiConfigStore.DEFAULT_THINKING_LEVEL)
+    val geminiDailyCap = MutableStateFlow(GeminiConfigStore.DEFAULT_DAILY_CAP)
+    val geminiAutoBackground = MutableStateFlow(false)
+    val geminiChimeEnabled = MutableStateFlow(true)
+    val geminiRules = MutableStateFlow(GeminiConfigStore.DEFAULT_RULES)
+    val geminiProcessedToday = MutableStateFlow(0)
+    val geminiPendingCount = MutableStateFlow(0)
+    val geminiTestStatus = MutableStateFlow<String?>(null)
+    val geminiTestingInProgress = MutableStateFlow(false)
 }
 
 @ActivityScoped
@@ -125,6 +157,15 @@ class SettingsModeComposeManager @Inject constructor(
         activity.lifecycleScope.launch(Dispatchers.IO) {
             // Keystore-backed prefs are slow to open the first time; keep it off the UI thread.
             stateModel.encryptedBackupPasswordSet.value = BackupPasswordStore.isPasswordSet(context)
+            stateModel.geminiApiKeySet.value = GeminiConfigStore.isApiKeySet(context)
+            stateModel.geminiModel.value = GeminiConfigStore.getModel(context)
+            stateModel.geminiThinkingLevel.value = GeminiConfigStore.getThinkingLevel(context)
+            stateModel.geminiDailyCap.value = GeminiConfigStore.getDailyCap(context)
+            stateModel.geminiAutoBackground.value = GeminiConfigStore.isAutoBackgroundEnabled(context)
+            stateModel.geminiChimeEnabled.value = GeminiConfigStore.isImprovementChimeEnabled(context)
+            stateModel.geminiRules.value = GeminiConfigStore.getRules(context)
+            stateModel.geminiProcessedToday.value = GeminiConfigStore.getProcessedToday(context)
+            stateModel.geminiPendingCount.value = DbNoteEditor.instance?.getPendingAiReviewCount() ?: 0
         }
     }
 
@@ -200,6 +241,11 @@ class SettingsModeComposeManager @Inject constructor(
             MicrophoneSetting()
 
             SpaceBetweenSettings()
+            SectionHeading("Gemini AI Transcription & Note Improvement")
+            SpaceBetweenSettings()
+            GeminiAiSettings()
+
+            SpaceBetweenSettings()
             SectionHeading("Encrypted backup")
             SpaceBetweenSettings()
             EncryptedBackupSetting()
@@ -208,6 +254,403 @@ class SettingsModeComposeManager @Inject constructor(
             SectionHeading("Audio diagnostics")
             SpaceBetweenSettings()
             AudioCompatibilityScanSetting()
+        }
+    }
+
+    @Composable
+    private fun GeminiAiSettings() {
+        val apiKeySet = stateModel.geminiApiKeySet.collectAsState().value
+        val selectedModel = stateModel.geminiModel.collectAsState().value
+        val selectedThinking = stateModel.geminiThinkingLevel.collectAsState().value
+        val dailyCap = stateModel.geminiDailyCap.collectAsState().value
+        val autoBg = stateModel.geminiAutoBackground.collectAsState().value
+        val chimeEnabled = stateModel.geminiChimeEnabled.collectAsState().value
+        val storedRules = stateModel.geminiRules.collectAsState().value
+        val processedToday = stateModel.geminiProcessedToday.collectAsState().value
+        val pendingCount = stateModel.geminiPendingCount.collectAsState().value
+        val testStatus = stateModel.geminiTestStatus.collectAsState().value
+        val testingInProgress = stateModel.geminiTestingInProgress.collectAsState().value
+
+        val dbVersion = AiSuggestionEvents.dbChangedVersion.collectAsState().value
+        LaunchedEffect(dbVersion) {
+            withContext(Dispatchers.IO) {
+                stateModel.geminiPendingCount.value = DbNoteEditor.instance?.getPendingAiReviewCount() ?: 0
+                stateModel.geminiProcessedToday.value = GeminiConfigStore.getProcessedToday(context)
+            }
+        }
+
+        Text(
+            text = if (apiKeySet) {
+                "Gemini API key is saved (encrypted at rest)."
+            } else {
+                "No Gemini API key set. Enter your key below to enable on-device Gemini note review."
+            },
+            style = MaterialTheme.typography.labelLarge
+        )
+        Text(
+            text = "Privacy: Paid-tier keys (including Google Cloud credits) are not used to train Google products; requests also send store=false.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SpaceLabelAndValue()
+
+        var apiKeyInput by remember { mutableStateOf("") }
+        var showApiKey by remember { mutableStateOf(false) }
+        OutlinedTextField(
+            value = apiKeyInput,
+            onValueChange = { apiKeyInput = it },
+            label = { Text(if (apiKeySet) "Change Gemini API key" else "Enter Gemini API key") },
+            singleLine = true,
+            visualTransformation = if (showApiKey) {
+                androidx.compose.ui.text.input.VisualTransformation.None
+            } else {
+                androidx.compose.ui.text.input.PasswordVisualTransformation()
+            },
+            trailingIcon = {
+                TextButton(onClick = { showApiKey = !showApiKey }) {
+                    Text(if (showApiKey) "Hide" else "Show")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        SpaceLabelAndValue()
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Button(
+                enabled = apiKeyInput.isNotBlank(),
+                onClick = {
+                    val key = apiKeyInput.trim()
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        val saved = GeminiConfigStore.setApiKey(context, key)
+                        stateModel.geminiApiKeySet.value = saved && GeminiConfigStore.isApiKeySet(context)
+                        GeminiConfigStore.syncPeriodicWorkSchedule(context)
+                        TtsSpeaker.speak(if (saved) "API key saved" else "API key save failed")
+                    }
+                    apiKeyInput = ""
+                }
+            ) {
+                Text("Save API key")
+            }
+            if (apiKeySet) {
+                NTapButton(requiredTaps = 3, onNTap = {
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        GeminiConfigStore.clearApiKey(context)
+                        stateModel.geminiApiKeySet.value = false
+                        GeminiConfigStore.syncPeriodicWorkSchedule(context, false)
+                        TtsSpeaker.speak("API key cleared")
+                    }
+                }) {
+                    Text(
+                        text = "Triple Click to Clear key",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        var modelMenuExpanded by remember { mutableStateOf(false) }
+        Text(text = "Model", style = MaterialTheme.typography.labelLarge)
+        SpaceLabelAndValue()
+        androidx.compose.foundation.layout.Box {
+            OutlinedButton(onClick = { modelMenuExpanded = true }) {
+                Text("Model: $selectedModel")
+            }
+            DropdownMenu(
+                expanded = modelMenuExpanded,
+                onDismissRequest = { modelMenuExpanded = false }
+            ) {
+                for (modelName in GeminiConfigStore.SUPPORTED_MODELS) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (modelName == GeminiConfigStore.DEFAULT_MODEL) {
+                                    "$modelName (default)"
+                                } else {
+                                    modelName
+                                }
+                            )
+                        },
+                        onClick = {
+                            modelMenuExpanded = false
+                            stateModel.geminiModel.value = modelName
+                            activity.lifecycleScope.launch(Dispatchers.IO) {
+                                GeminiConfigStore.setModel(context, modelName)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(text = "Thinking level", style = MaterialTheme.typography.labelLarge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for (level in GeminiConfigStore.SUPPORTED_THINKING_LEVELS) {
+                @OptIn(ExperimentalMaterial3Api::class)
+                FilterChip(
+                    selected = selectedThinking == level,
+                    onClick = {
+                        stateModel.geminiThinkingLevel.value = level
+                        activity.lifecycleScope.launch(Dispatchers.IO) {
+                            GeminiConfigStore.setThinkingLevel(context, level)
+                        }
+                    },
+                    label = { Text(level) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        androidx.compose.material3.FilledTonalButton(
+            enabled = !testingInProgress,
+            onClick = {
+                stateModel.geminiTestingInProgress.value = true
+                stateModel.geminiTestStatus.value = "Testing $selectedModel..."
+                activity.lifecycleScope.launch(Dispatchers.IO) {
+                    val keyToTest = apiKeyInput.trim().ifBlank {
+                        GeminiConfigStore.getApiKey(context).orEmpty()
+                    }
+                    val (ok, msg) = GeminiNoteWorker.testConnection(
+                        apiKey = keyToTest,
+                        model = selectedModel,
+                        thinkingLevel = selectedThinking
+                    )
+                    stateModel.geminiTestStatus.value = (if (ok) "OK: " else "Failed: ") + msg
+                    stateModel.geminiTestingInProgress.value = false
+                }
+            }
+        ) {
+            Text(if (testingInProgress) "Testing..." else "Test API key & model")
+        }
+        if (testStatus != null) {
+            SpaceLabelAndValue()
+            Text(
+                text = testStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (testStatus.startsWith("OK:")) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.error
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(text = "Daily note cap", style = MaterialTheme.typography.labelLarge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (cap in GeminiConfigStore.SUPPORTED_DAILY_CAPS) {
+                @OptIn(ExperimentalMaterial3Api::class)
+                FilterChip(
+                    selected = dailyCap == cap,
+                    onClick = {
+                        stateModel.geminiDailyCap.value = cap
+                        activity.lifecycleScope.launch(Dispatchers.IO) {
+                            GeminiConfigStore.setDailyCap(context, cap)
+                        }
+                    },
+                    label = { Text(cap.toString()) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Processed today: $processedToday / $dailyCap",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            TextButton(onClick = {
+                activity.lifecycleScope.launch(Dispatchers.IO) {
+                    GeminiConfigStore.resetProcessedToday(context)
+                    stateModel.geminiProcessedToday.value = 0
+                }
+            }) {
+                Text("Reset counter")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Improvement chime", style = MaterialTheme.typography.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { activity.improvementChimeTone() }) {
+                    Text("Test chime")
+                }
+                Switch(
+                    checked = chimeEnabled,
+                    onCheckedChange = { enabled ->
+                        stateModel.geminiChimeEnabled.value = enabled
+                        activity.lifecycleScope.launch(Dispatchers.IO) {
+                            GeminiConfigStore.setImprovementChimeEnabled(context, enabled)
+                        }
+                    }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Overnight auto-review", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = "Wi-Fi + charging, newest notes first",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = autoBg,
+                onCheckedChange = { enabled ->
+                    stateModel.geminiAutoBackground.value = enabled
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        GeminiConfigStore.setAutoBackgroundEnabled(context, enabled)
+                    }
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        var rulesInput by remember(storedRules) { mutableStateOf(storedRules) }
+        OutlinedTextField(
+            value = rulesInput,
+            onValueChange = { rulesInput = it },
+            label = { Text("Note encoding rules prompt") },
+            minLines = 4,
+            maxLines = 8,
+            modifier = Modifier.fillMaxWidth()
+        )
+        SpaceLabelAndValue()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            androidx.compose.material3.FilledTonalButton(onClick = {
+                val updated = rulesInput.trim()
+                activity.lifecycleScope.launch(Dispatchers.IO) {
+                    GeminiConfigStore.setRules(context, updated)
+                    stateModel.geminiRules.value = GeminiConfigStore.getRules(context)
+                }
+                TtsSpeaker.speak("Rules saved")
+            }) {
+                Text("Save rules")
+            }
+            TextButton(onClick = {
+                activity.lifecycleScope.launch(Dispatchers.IO) {
+                    GeminiConfigStore.resetRulesToDefault(context)
+                    stateModel.geminiRules.value = GeminiConfigStore.DEFAULT_RULES
+                }
+                rulesInput = GeminiConfigStore.DEFAULT_RULES
+            }) {
+                Text("Reset default")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        val workManager = remember { WorkManager.getInstance(context) }
+        val workInfos by workManager.getWorkInfosForUniqueWorkLiveData(GeminiConfigStore.MANUAL_WORK_NAME)
+            .observeAsState(initial = emptyList())
+        val workInfo = workInfos.firstOrNull()
+        val isBatchRunning = workInfo != null && (
+            workInfo.state == WorkInfo.State.RUNNING ||
+                workInfo.state == WorkInfo.State.ENQUEUED ||
+                workInfo.state == WorkInfo.State.BLOCKED
+            )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                enabled = !isBatchRunning,
+                onClick = {
+                    GeminiConfigStore.enqueueImmediateBatch(context, batchLimit = 5, ignoreDailyCap = false)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Run 5 Notes")
+            }
+            Button(
+                enabled = !isBatchRunning,
+                onClick = {
+                    GeminiConfigStore.enqueueImmediateBatch(context)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Run Batch Now")
+            }
+        }
+
+        if (isBatchRunning) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = { workManager.cancelUniqueWork(GeminiConfigStore.MANUAL_WORK_NAME) },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Stop Batch")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        androidx.compose.material3.FilledTonalButton(
+            onClick = { topModeFlowProvider.modeModel.value = Mode.AiNoteReview },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Open AI Notes ($pendingCount pending)")
+        }
+
+        if (workInfo != null) {
+            val statusMessage = workInfo.progress.getString("statusMessage")
+                ?: workInfo.outputData.getString("statusMessage")
+            val totalCount = workInfo.progress.getInt("totalCount", 0)
+            val processedCount = workInfo.progress.getInt("processedCount", 0)
+            if (!statusMessage.isNullOrBlank() || isBatchRunning) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "Gemini Batch: ${workInfo.state.name}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        if (!statusMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(text = statusMessage, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (isBatchRunning && totalCount > 0) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = (processedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

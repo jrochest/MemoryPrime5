@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import com.md.DbNoteEditor
 import com.md.SpacedRepeaterActivity
 import com.md.modesetters.DeckLoadManager
+import com.md.provider.AbstractNote
 import com.md.provider.Note
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ActivityContext
@@ -23,7 +24,8 @@ class CurrentNotePartManager @Inject constructor(
 
     data class NoteState(
         val currentNote: Note,
-        val notePart: NotePart
+        val notePart: NotePart,
+        val version: Long = 0L
     )
 
     // TODOJ this should be the source of true!
@@ -82,13 +84,48 @@ class CurrentNotePartManager @Inject constructor(
     private fun updateAudioFilename(filename: String) {
         val noteState = checkNotNull(noteStateFlow.value)
         val note = checkNotNull(noteState.currentNote)
-       val partIsAnswer = checkNotNull(noteState.notePart.partIsAnswer)
+        val partIsAnswer = checkNotNull(noteState.notePart.partIsAnswer)
+        val nowMs = System.currentTimeMillis()
         if (partIsAnswer) {
             note.answer = filename
+            note.answerAudioUpdatedAt = nowMs
+            note.isUseTtsForAnswer = false
         } else {
             note.question = filename
+            note.questionAudioUpdatedAt = nowMs
+            note.isUseTtsForQuestion = false
         }
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_NONE
+        note.aiReviewedAt = 0L
         deckLoadManager.get().updateNote(note, keepQueueLocation = true)
-        DbNoteEditor.instance!!.update(note)
+        DbNoteEditor.instance!!.updateAudioPart(note, partIsAnswer)
+    }
+
+    fun refreshCurrentNoteIfMatches(updated: Note) {
+        val current = noteStateFlow.value ?: return
+        val old = current.currentNote
+        if (old.id != updated.id) return
+        val changed =
+            old.questionTranscript != updated.questionTranscript ||
+                old.answerTranscript != updated.answerTranscript ||
+                old.aiSuggestionStatus != updated.aiSuggestionStatus ||
+                old.aiSuggestedQuestion != updated.aiSuggestedQuestion ||
+                old.aiSuggestedAnswer != updated.aiSuggestedAnswer ||
+                old.aiDubiousReason != updated.aiDubiousReason ||
+                old.isUseTtsForQuestion != updated.isUseTtsForQuestion ||
+                old.isUseTtsForAnswer != updated.isUseTtsForAnswer ||
+                old.aiReviewedAt != updated.aiReviewedAt ||
+                old.postponedAt != updated.postponedAt ||
+                old.aiFeedback != updated.aiFeedback ||
+                old.aiOriginalSuggestedQuestion != updated.aiOriginalSuggestedQuestion ||
+                old.aiOriginalSuggestedAnswer != updated.aiOriginalSuggestedAnswer ||
+                old.aiDecidedAt != updated.aiDecidedAt ||
+                old.markedForReviewAt != updated.markedForReviewAt
+        if (changed) {
+            noteStateFlow.value = current.copy(
+                currentNote = updated,
+                version = current.version + 1L
+            )
+        }
     }
 }

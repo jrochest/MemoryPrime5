@@ -1,6 +1,7 @@
 package com.md.modesetters
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -15,23 +16,65 @@ import com.md.composeModes.CurrentNotePartManager
 import com.md.composeModes.Mode
 import com.md.composeModes.PracticeMode
 import com.md.composeModes.PracticeModeViewModel
+import com.md.composeModes.SettingsModeStateModel
 import com.md.isAtLeastResumed
+import com.md.provider.AbstractNote
 import com.md.provider.AbstractRep
 import com.md.provider.Note
 import com.md.utils.ToastSingleton
 import com.md.viewmodel.TopModeFlowProvider
+import com.md.workers.AiSuggestionEvents
+import com.md.workers.GeminiConfigStore
 import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 import java.util.Deque
 import javax.inject.Inject
+import kotlin.coroutines.coroutineContext
 
+/**
+ * Tracks click-driven postponement of automatic Q/A playback repeats so menu tap TTS
+ * announcements are never cut off or talked over by the next repeat cycle.
+ */
+internal class PlaybackRepeatCoordinator(
+    private val clockMs: () -> Long = { SystemClock.uptimeMillis() },
+    val defaultRepeatDelayMs: Long = DEFAULT_REPEAT_DELAY_MS,
+    val clickPostponeDurationMs: Long = MENU_CLICK_REPEAT_POSTPONE_MS,
+) {
+    @Volatile
+    private var postponedUntilMs: Long = 0L
+
+    fun postponeAfterClick(durationMs: Long = clickPostponeDurationMs) {
+        val target = clockMs() + durationMs
+        if (target > postponedUntilMs) {
+            postponedUntilMs = target
+        }
+    }
+
+    fun clearForNewNotePart() {
+        postponedUntilMs = 0L
+    }
+
+    fun isPostponedNow(): Boolean = clockMs() < postponedUntilMs
+
+    fun remainingWaitMs(playbackFinishedAtMs: Long): Long {
+        val defaultResumeAt = playbackFinishedAtMs + defaultRepeatDelayMs
+        val target = maxOf(defaultResumeAt, postponedUntilMs)
+        return (target - clockMs()).coerceAtLeast(0L)
+    }
+
+    companion object {
+        const val DEFAULT_REPEAT_DELAY_MS = 2_000L
+        const val MENU_CLICK_REPEAT_POSTPONE_MS = 10_000L
+    }
+}
 
 @ActivityScoped
 class PracticeModeStateHandler @Inject constructor(
@@ -42,15 +85,52 @@ class PracticeModeStateHandler @Inject constructor(
     private val practiceModeViewModel: PracticeModeViewModel,
     private val deckLoadManager: DeckLoadManager,
     private val audioPlayer: AudioPlayer,
+    private val settingsStateModel: SettingsModeStateModel,
     @MainDispatcher private val mainDispatcher: CoroutineDispatcher,
 ) {
     val activity: SpacedRepeaterActivity = context as SpacedRepeaterActivity
 
     private val lastNoteList: Deque<Note> = ArrayDeque()
     private var lastNoteRep: AbstractRep? = null
+    private var lastTtsPlayedQuestionNoteId: Int = -1
+    private val chimedNoteIdsThisSession = mutableSetOf<Int>()
+    private val repeatCoordinator = PlaybackRepeatCoordinator()
 
     private var originalSize = 0
     private var missCounter = 0
+
+    /**
+     * Postpones the next automatic Q/A repeat for [durationMs] (default 10s) so menu click
+     * announcements and tap navigation don't collide with card replay.
+     */
+    fun postponePlaybackRepeat(durationMs: Long = PlaybackRepeatCoordinator.MENU_CLICK_REPEAT_POSTPONE_MS) {
+        repeatCoordinator.postponeAfterClick(durationMs)
+    }
+
+    private suspend fun awaitBeforeNextRepeat(playbackFinishedAtMs: Long) {
+        while (coroutineContext.isActive) {
+            while (!activity.isAtLeastResumed()) {
+                delay(1000)
+            }
+            val remaining = repeatCoordinator.remainingWaitMs(playbackFinishedAtMs)
+            if (remaining > 0L) {
+                delay(minOf(remaining, 200L))
+                continue
+            }
+            if (TtsSpeaker.isSpeakingAnnouncement()) {
+                TtsSpeaker.awaitActiveAnnouncement()
+                continue
+            }
+            // This tone is mostly helpful to avoid the bluetooth speakers being off during
+            // replay.
+            val unused = activity.lifecycleScope.async { activity.lowVolumePrimeSpeakerTone() }
+            delay(500)
+            // Re-check in case a click arrived during the 500ms speaker-prime window.
+            if (!repeatCoordinator.isPostponedNow() && !TtsSpeaker.isSpeakingAnnouncement()) {
+                break
+            }
+        }
+    }
 
     fun onSwitchToMode() {
         activity.lifecycleScope.launch {
@@ -59,7 +139,14 @@ class PracticeModeStateHandler @Inject constructor(
                     flow = modeFlowProvider.modeModel,
                     flow2 = practiceModeViewModel.practiceStateFlow,
                     flow3 = focusedQueueStateModel.deck,
-                    flow4 = currentNotePartManager.noteStateFlow
+                    // Restart playback only when the note or part changes. An AI refresh
+                    // re-emits the same note/part with updated fields, and that must not
+                    // replay the question mid-session. The play loop re-reads the latest
+                    // value on each pass, so it still picks up the refreshed text.
+                    flow4 = currentNotePartManager.noteStateFlow.distinctUntilChanged { old, new ->
+                        old?.currentNote?.id == new?.currentNote?.id &&
+                            old?.notePart === new?.notePart
+                    }
                 ) { mode: Mode, practiceMode: PracticeMode, deckInfo: DeckInfo?,
                     noteState: CurrentNotePartManager.NoteState? ->
                     if (mode != Mode.Practice || practiceMode != PracticeMode.Practicing) {
@@ -85,7 +172,11 @@ class PracticeModeStateHandler @Inject constructor(
                     // Ensure that we don't allow the user to go forward without playing through the
                     // audio file once.
                     practiceModeViewModel.hasPlayedCurrentNotePartOrIgnoredAProceed.value = false
+                    repeatCoordinator.clearForNewNotePart()
                     MoveManager.replaceMoveJobWith(activity.lifecycleScope.launch(mainDispatcher) {
+                        // Let any short command confirmation ("bad", "postponed", "back", etc.)
+                        // finish speaking before starting playback for the newly focused note/part.
+                        TtsSpeaker.awaitActiveAnnouncement()
                         while (isActive) {
                             while (!activity.isAtLeastResumed()) {
                                 delay(1000)
@@ -95,26 +186,82 @@ class PracticeModeStateHandler @Inject constructor(
 
                             val part = noteState.notePart
                             val note = checkNotNull(noteState.currentNote)
-                            
+
                             val enableProceedJob = launch {
                                 delay(3000)
                                 practiceModeViewModel.hasPlayedCurrentNotePartOrIgnoredAProceed.value = true
                             }
 
                             if (part.partIsAnswer) {
-                                audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(
-                                    note.answer
-                                )
+                                val answerText = note.effectiveAnswerText
+                                val useTts = (note.isUseTtsForAnswer || note.answer.isNullOrBlank()) &&
+                                    !answerText.isNullOrBlank()
+                                val ttsResult = if (useTts) {
+                                    audioPlayer.pause()
+                                    TtsSpeaker.speakAndAwaitCompletionResult(
+                                        answerText!!,
+                                        speedUp = settingsStateModel.speedUpPlayback.value
+                                    )
+                                } else {
+                                    TtsSpeakResult.UNAVAILABLE_OR_ERROR
+                                }
+                                // Only fall back to the .m4a clip when TTS wasn't used or failed —
+                                // never when TTS was intentionally interrupted by a menu click.
+                                if (ttsResult == TtsSpeakResult.UNAVAILABLE_OR_ERROR &&
+                                    !note.answer.isNullOrBlank()
+                                ) {
+                                    audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(
+                                        note.answer
+                                    )
+                                }
                             } else {
-                                val firstPlay =
-                                    audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(
-                                        note.question
+                                val questionText = note.effectiveQuestionText
+                                val useTts = (note.isUseTtsForQuestion || note.question.isNullOrBlank()) &&
+                                    !questionText.isNullOrBlank()
+                                val ttsResult = if (useTts) {
+                                    audioPlayer.pause()
+                                    val firstPlay = lastTtsPlayedQuestionNoteId != note.id
+                                    val firstResult = TtsSpeaker.speakAndAwaitCompletionResult(
+                                        questionText!!,
+                                        speedUp = settingsStateModel.speedUpPlayback.value
                                     )
-                                if (firstPlay) {
-                                    // Play twice without a break the first time.
-                                    audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(
-                                        note.question
-                                    )
+                                    if (firstResult != TtsSpeakResult.UNAVAILABLE_OR_ERROR && firstPlay) {
+                                        lastTtsPlayedQuestionNoteId = note.id
+                                    }
+                                    if (firstResult == TtsSpeakResult.COMPLETED &&
+                                        firstPlay &&
+                                        !repeatCoordinator.isPostponedNow() &&
+                                        !TtsSpeaker.isSpeakingAnnouncement()
+                                    ) {
+                                        TtsSpeaker.speakAndAwaitCompletionResult(
+                                            questionText,
+                                            speedUp = settingsStateModel.speedUpPlayback.value
+                                        )
+                                    } else {
+                                        firstResult
+                                    }
+                                } else {
+                                    TtsSpeakResult.UNAVAILABLE_OR_ERROR
+                                }
+                                if (ttsResult == TtsSpeakResult.UNAVAILABLE_OR_ERROR &&
+                                    !note.question.isNullOrBlank()
+                                ) {
+                                    val firstPlay =
+                                        audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(
+                                            note.question
+                                        )
+                                    if (firstPlay && !repeatCoordinator.isPostponedNow()) {
+                                        // Play twice without a break the first time.
+                                        audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(
+                                            note.question
+                                        )
+                                    }
+                                }
+                                if (note.aiSuggestionStatus == AbstractNote.AI_STATUS_PENDING &&
+                                    GeminiConfigStore.isImprovementChimeEnabled(context) &&
+                                    chimedNoteIdsThisSession.add(note.id)
+                                ) {
+                                    activity.improvementChimeTone()
                                 }
                             }
                             enableProceedJob.cancel()
@@ -125,14 +272,7 @@ class PracticeModeStateHandler @Inject constructor(
                             activity.lifecycleScope.launch(mainDispatcher) {
                                 deckInfo.revisionQueue.preload()
                             }
-                            delay(2_000)
-                            while (!activity.isAtLeastResumed()) {
-                                delay(1000)
-                            }
-                            // This tone is mostly helpful to avoid the bluetooth speakers being off during
-                            // replay.
-                            val unused = async { activity.lowVolumePrimeSpeakerTone() }
-                            delay(500)
+                            awaitBeforeNextRepeat(SystemClock.uptimeMillis())
                         }
                     })
                 }.collect {}
@@ -174,12 +314,35 @@ class PracticeModeStateHandler @Inject constructor(
         })
     }
 
+    /**
+     * Toggles the "Mark for review" flag on the currently displayed practice note so Antigravity
+     * can pick it up in the cumulative review report. Stays on the current card without restarting audio.
+     * Returns true if now marked, false if now unmarked, or null if no note is focused.
+     */
+    fun toggleMarkCurrentNoteForReview(): Boolean? {
+        postponePlaybackRepeat()
+        val noteState = currentNotePartManager.noteStateFlow.value ?: return null
+        val currentNote = noteState.currentNote
+        val newMarkedAt = if (currentNote.isMarkedForReview) 0L else System.currentTimeMillis()
+        val updated = currentNote.clone().apply {
+            markedForReviewAt = newMarkedAt
+        }
+        DbNoteEditor.instance?.updateMarkedForReviewAt(updated.id, newMarkedAt)
+        currentNotePartManager.refreshCurrentNoteIfMatches(updated)
+        deckLoadManager.updateNote(updated, keepQueueLocation = true)
+        AiSuggestionEvents.notifyDbChanged()
+        return newMarkedAt > 0L
+    }
+
     /** Moves this note to the end of the queue.  */
     fun postponeNote(shouldQueue: Boolean) {
         handlePracticeNoteState(noFocusedNoteHandler = {
             // Do nothing.
         }, focusedNoteExistsHandler = { noteState ->
             val currentNote = noteState.currentNote
+            val nowMs = System.currentTimeMillis()
+            currentNote.postponedAt = nowMs
+            DbNoteEditor.instance?.updatePostponedAt(currentNote.id, nowMs)
             if (shouldQueue) {
                 // Place at end of queue.
                 deckLoadManager.updateNote(currentNote, keepQueueLocation = false)
@@ -187,7 +350,7 @@ class PracticeModeStateHandler @Inject constructor(
                 val editor = DbNoteEditor.instance
                 if (editor != null) {
                     currentNote.decreasePriority()
-                    editor.update(currentNote)
+                    editor.updateScheduling(currentNote)
                     deckLoadManager.updateNote(currentNote, keepQueueLocation = true)
                 } else {
                     TtsSpeaker.speak("Error decreasing priority")
@@ -197,6 +360,21 @@ class PracticeModeStateHandler @Inject constructor(
             // Prepare the next note in the queue.
             setupQuestionMode()
         })
+    }
+
+    fun practiceNoteNow(note: Note) {
+        val decks = deckLoadManager.decks.value
+        val deck = decks?.firstOrNull { it.id == note.categoryAkaDeckId }
+            ?: focusedQueueStateModel.deck.value
+            ?: decks?.firstOrNull()
+            ?: return
+        deck.revisionQueue.removeNote(note.id)
+        deck.revisionQueue.addToFront(note)
+        focusedQueueStateModel.deck.value = deck
+        CategorySingleton.getInstance().setDeckInfo(deck)
+        practiceModeViewModel.practiceStateFlow.value = PracticeMode.Practicing
+        currentNotePartManager.changeCurrentNotePart(note, partIsAnswer = false)
+        modeFlowProvider.modeModel.value = Mode.Practice
     }
 
     private fun handlePracticeNoteState(
@@ -373,7 +551,7 @@ class PracticeModeStateHandler @Inject constructor(
                 "Easiness: " + currentNote.easiness + " Interval: " + newInterval +
                         if (sm2Interval != -1) " (SM-2: $sm2Interval)" else ""
             )
-        noteEditor!!.update(currentNote)
+        noteEditor!!.updateScheduling(currentNote)
         val deck = checkNotNull(focusedQueueStateModel.deck.value)
 
         // If you scored too low review it again, at the end.
@@ -431,7 +609,7 @@ class PracticeModeStateHandler @Inject constructor(
         )
 
         val noteEditor = DbNoteEditor.instance
-        noteEditor!!.update(currentNote)
+        noteEditor!!.updateScheduling(currentNote)
         deckLoadManager.updateNote(currentNote, keepQueueLocation = false)
         val focusedQueue = focusedQueueStateModel.deck.value?.revisionQueue
         if (focusedQueue != null) {

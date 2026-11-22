@@ -60,9 +60,97 @@ class DbNoteEditor {
         // Bump the modification time to now.
         noteToContentValues(note, values)
 
+        updateValuesForNoteId(note.id, values)
+    }
+
+    /**
+     * Updates only scheduling, priority, and marked columns so grading/undo/postpone
+     * never clobbers transcripts or AI fields written concurrently by background workers.
+     */
+    fun updateScheduling(note: AbstractNote) {
+        val values = ContentValues().apply {
+            put(AbstractNote.GRADE, note.grade)
+            put(AbstractNote.EASINESS, note.easiness)
+            put(AbstractNote.ACQ_REPS, note.acq_reps)
+            put(AbstractNote.RET_REPS, note.ret_reps)
+            put(AbstractNote.ACQ_REPS_SINCE_LAPSE, note.acq_reps_since_lapse)
+            put(AbstractNote.RET_REPS_SINCE_LAPSE, note.ret_reps_since_lapse)
+            put(AbstractNote.LAPSES, note.lapses)
+            put(AbstractNote.LAST_REP, note.last_rep)
+            put(AbstractNote.NEXT_REP, note.next_rep)
+            put(AbstractNote.UNSEEN, note.isUnseen)
+            put(AbstractNote.MARKED, note.isMarked)
+            put(AbstractNote.PRIORITY, note.priority)
+            put(AbstractNote.FSRS_STABILITY, note.fsrsStability)
+            put(AbstractNote.FSRS_DIFFICULTY, note.fsrsDifficulty)
+            put(AbstractNote.FSRS_STATE, note.fsrsState)
+        }
+        updateValuesForNoteId(note.id, values)
+    }
+
+    fun updatePostponedAt(noteId: Int, postponedAtMs: Long) {
+        val values = ContentValues().apply {
+            put(AbstractNote.POSTPONED_AT, postponedAtMs)
+        }
+        updateValuesForNoteId(noteId, values)
+    }
+
+    fun updateMarkedForReviewAt(noteId: Int, markedAtMs: Long) {
+        val values = ContentValues().apply {
+            put(AbstractNote.MARKED_FOR_REVIEW_AT, markedAtMs)
+        }
+        updateValuesForNoteId(noteId, values)
+    }
+
+    /**
+     * Updates only the re-recorded audio part and resets AI review state so Gemini
+     * re-evaluates the updated recording.
+     */
+    fun updateAudioPart(note: AbstractNote, partIsAnswer: Boolean) {
+        val values = ContentValues().apply {
+            if (partIsAnswer) {
+                put(AbstractNote.ANSWER, note.answer)
+                put(AbstractNote.ANSWER_AUDIO_UPDATED_AT, note.answerAudioUpdatedAt)
+                put(AbstractNote.USE_TTS_FOR_ANSWER, if (note.isUseTtsForAnswer) 1 else 0)
+            } else {
+                put(AbstractNote.QUESTION, note.question)
+                put(AbstractNote.QUESTION_AUDIO_UPDATED_AT, note.questionAudioUpdatedAt)
+                put(AbstractNote.USE_TTS_FOR_QUESTION, if (note.isUseTtsForQuestion) 1 else 0)
+            }
+            put(AbstractNote.AI_SUGGESTION_STATUS, AbstractNote.AI_STATUS_NONE)
+            put(AbstractNote.AI_REVIEWED_AT, 0L)
+        }
+        updateValuesForNoteId(note.id, values)
+    }
+
+    fun updateAiReview(note: AbstractNote) {
+        val values = ContentValues().apply {
+            put(AbstractNote.AI_IS_DUBIOUS, if (note.isAiIsDubious) 1 else 0)
+            put(AbstractNote.AI_DUBIOUS_REASON, note.aiDubiousReason)
+            put(AbstractNote.AI_SUGGESTED_QUESTION, note.aiSuggestedQuestion)
+            put(AbstractNote.AI_SUGGESTED_ANSWER, note.aiSuggestedAnswer)
+            put(AbstractNote.AI_SUGGESTION_STATUS, note.aiSuggestionStatus)
+            put(AbstractNote.USE_TTS_FOR_QUESTION, if (note.isUseTtsForQuestion) 1 else 0)
+            put(AbstractNote.USE_TTS_FOR_ANSWER, if (note.isUseTtsForAnswer) 1 else 0)
+            put(AbstractNote.AI_REVIEWED_AT, note.aiReviewedAt)
+            put(AbstractNote.AI_REVIEW_MODEL, note.aiReviewModel)
+            // User decision + feedback. The AI's original suggestion columns are deliberately
+            // NOT written here so user edits can always be compared against the AI version.
+            put(AbstractNote.AI_FEEDBACK, note.aiFeedback)
+            put(AbstractNote.AI_DECIDED_AT, note.aiDecidedAt)
+            put(AbstractNote.MARKED_FOR_REVIEW_AT, note.markedForReviewAt)
+        }
+        updateValuesForNoteId(note.id, values)
+    }
+
+    private fun updateValuesForNoteId(noteId: Int, values: ContentValues) {
         try {
-            contextForDbAccess.contentResolver.update(AbstractNote.CONTENT_URI,
-                    values, Note._ID + "=" + note.id, null)
+            contextForDbAccess.contentResolver.update(
+                AbstractNote.CONTENT_URI,
+                values,
+                "${Note._ID} = ?",
+                arrayOf(noteId.toString())
+            )
         } catch (e: Exception) {
             val message = e.message
             println(message)
@@ -105,6 +193,21 @@ class DbNoteEditor {
         values.put(AbstractNote.ANSWER_TRANSCRIPT_MODEL, note.answerTranscriptModel)
         values.put(AbstractNote.QUESTION_AUDIO_UPDATED_AT, note.questionAudioUpdatedAt)
         values.put(AbstractNote.ANSWER_AUDIO_UPDATED_AT, note.answerAudioUpdatedAt)
+        values.put(AbstractNote.AI_IS_DUBIOUS, if (note.isAiIsDubious) 1 else 0)
+        values.put(AbstractNote.AI_DUBIOUS_REASON, note.aiDubiousReason)
+        values.put(AbstractNote.AI_SUGGESTED_QUESTION, note.aiSuggestedQuestion)
+        values.put(AbstractNote.AI_SUGGESTED_ANSWER, note.aiSuggestedAnswer)
+        values.put(AbstractNote.AI_SUGGESTION_STATUS, note.aiSuggestionStatus)
+        values.put(AbstractNote.USE_TTS_FOR_QUESTION, if (note.isUseTtsForQuestion) 1 else 0)
+        values.put(AbstractNote.USE_TTS_FOR_ANSWER, if (note.isUseTtsForAnswer) 1 else 0)
+        values.put(AbstractNote.AI_REVIEWED_AT, note.aiReviewedAt)
+        values.put(AbstractNote.AI_REVIEW_MODEL, note.aiReviewModel)
+        values.put(AbstractNote.POSTPONED_AT, note.postponedAt)
+        values.put(AbstractNote.AI_FEEDBACK, note.aiFeedback)
+        values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION, note.aiOriginalSuggestedQuestion)
+        values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, note.aiOriginalSuggestedAnswer)
+        values.put(AbstractNote.AI_DECIDED_AT, note.aiDecidedAt)
+        values.put(AbstractNote.MARKED_FOR_REVIEW_AT, note.markedForReviewAt)
         values.put(AbstractNote.CATEGORY, note.categoryAkaDeckId)
         values.put(AbstractNote.EASINESS, note.easiness)
         values.put(AbstractNote.ACQ_REPS, note.acq_reps)
@@ -241,128 +344,209 @@ class DbNoteEditor {
         return note
     }
 
+    fun getNoteById(noteId: Int): Note? {
+        var loaded: Note? = null
+        try {
+            val cursor = contextForDbAccess.contentResolver.query(
+                AbstractNote.CONTENT_URI,
+                null,
+                "${Note._ID} = ?",
+                arrayOf(noteId.toString()),
+                null
+            )
+            cursor?.use {
+                if (it.moveToNext()) {
+                    loaded = queryGetOneNote(it)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return loaded
+    }
+
     private fun queryGetOneNote(query: Cursor?): Note {
         val question = query!!.getString(query.getColumnIndex(Note.QUESTION))
         val answer = query.getString(query.getColumnIndex(Note.ANSWER))
         val category = query.getString(query.getColumnIndex(Note.CATEGORY))
-        note = Note(question, answer, category.toInt())
+        val loadedNote = Note(question, answer, category.toInt())
         val id = query.getInt(query.getColumnIndex(Note._ID))
-        note!!.id = id
+        loadedNote.id = id
         val grade = query.getInt(query.getColumnIndex(Note.GRADE))
-        note!!.grade = grade
-        
+        loadedNote.grade = grade
+
         val questionTranscriptIndex = query.getColumnIndex(Note.QUESTION_TRANSCRIPT)
         if (questionTranscriptIndex != -1) {
-            note!!.questionTranscript = query.getString(questionTranscriptIndex)
+            loadedNote.questionTranscript = query.getString(questionTranscriptIndex)
         }
         val answerTranscriptIndex = query.getColumnIndex(Note.ANSWER_TRANSCRIPT)
         if (answerTranscriptIndex != -1) {
-            note!!.answerTranscript = query.getString(answerTranscriptIndex)
+            loadedNote.answerTranscript = query.getString(answerTranscriptIndex)
         }
-        
+
         val questionTranscriptConfIndex = query.getColumnIndex(Note.QUESTION_TRANSCRIPT_CONFIDENCE)
         if (questionTranscriptConfIndex != -1) {
-            note!!.questionTranscriptConfidence = query.getFloat(questionTranscriptConfIndex)
+            loadedNote.questionTranscriptConfidence = query.getFloat(questionTranscriptConfIndex)
         }
         val answerTranscriptConfIndex = query.getColumnIndex(Note.ANSWER_TRANSCRIPT_CONFIDENCE)
         if (answerTranscriptConfIndex != -1) {
-            note!!.answerTranscriptConfidence = query.getFloat(answerTranscriptConfIndex)
+            loadedNote.answerTranscriptConfidence = query.getFloat(answerTranscriptConfIndex)
         }
-        
+
         val questionTranscriptAttemptedIndex = query.getColumnIndex(Note.QUESTION_TRANSCRIPT_ATTEMPTED)
         if (questionTranscriptAttemptedIndex != -1) {
-            note!!.questionTranscriptAttempted = query.getLong(questionTranscriptAttemptedIndex)
+            loadedNote.questionTranscriptAttempted = query.getLong(questionTranscriptAttemptedIndex)
         }
         val answerTranscriptAttemptedIndex = query.getColumnIndex(Note.ANSWER_TRANSCRIPT_ATTEMPTED)
         if (answerTranscriptAttemptedIndex != -1) {
-            note!!.answerTranscriptAttempted = query.getLong(answerTranscriptAttemptedIndex)
+            loadedNote.answerTranscriptAttempted = query.getLong(answerTranscriptAttemptedIndex)
         }
-        
+
         val questionTranscriptFailCountIndex = query.getColumnIndex(Note.QUESTION_TRANSCRIPT_FAIL_COUNT)
         if (questionTranscriptFailCountIndex != -1) {
-            note!!.questionTranscriptFailCount = query.getInt(questionTranscriptFailCountIndex)
+            loadedNote.questionTranscriptFailCount = query.getInt(questionTranscriptFailCountIndex)
         }
         val answerTranscriptFailCountIndex = query.getColumnIndex(Note.ANSWER_TRANSCRIPT_FAIL_COUNT)
         if (answerTranscriptFailCountIndex != -1) {
-            note!!.answerTranscriptFailCount = query.getInt(answerTranscriptFailCountIndex)
+            loadedNote.answerTranscriptFailCount = query.getInt(answerTranscriptFailCountIndex)
         }
 
         val questionTranscriptGeneratedAtIndex = query.getColumnIndex(Note.QUESTION_TRANSCRIPT_GENERATED_AT)
         if (questionTranscriptGeneratedAtIndex != -1) {
-            note!!.questionTranscriptGeneratedAt = query.getLong(questionTranscriptGeneratedAtIndex)
+            loadedNote.questionTranscriptGeneratedAt = query.getLong(questionTranscriptGeneratedAtIndex)
         }
         val answerTranscriptGeneratedAtIndex = query.getColumnIndex(Note.ANSWER_TRANSCRIPT_GENERATED_AT)
         if (answerTranscriptGeneratedAtIndex != -1) {
-            note!!.answerTranscriptGeneratedAt = query.getLong(answerTranscriptGeneratedAtIndex)
+            loadedNote.answerTranscriptGeneratedAt = query.getLong(answerTranscriptGeneratedAtIndex)
         }
         val questionTranscriptModelIndex = query.getColumnIndex(Note.QUESTION_TRANSCRIPT_MODEL)
         if (questionTranscriptModelIndex != -1) {
-            note!!.questionTranscriptModel = query.getString(questionTranscriptModelIndex)
+            loadedNote.questionTranscriptModel = query.getString(questionTranscriptModelIndex)
         }
         val answerTranscriptModelIndex = query.getColumnIndex(Note.ANSWER_TRANSCRIPT_MODEL)
         if (answerTranscriptModelIndex != -1) {
-            note!!.answerTranscriptModel = query.getString(answerTranscriptModelIndex)
+            loadedNote.answerTranscriptModel = query.getString(answerTranscriptModelIndex)
         }
         val questionAudioUpdatedAtIndex = query.getColumnIndex(Note.QUESTION_AUDIO_UPDATED_AT)
         if (questionAudioUpdatedAtIndex != -1) {
-            note!!.questionAudioUpdatedAt = query.getLong(questionAudioUpdatedAtIndex)
+            loadedNote.questionAudioUpdatedAt = query.getLong(questionAudioUpdatedAtIndex)
         }
         val answerAudioUpdatedAtIndex = query.getColumnIndex(Note.ANSWER_AUDIO_UPDATED_AT)
         if (answerAudioUpdatedAtIndex != -1) {
-            note!!.answerAudioUpdatedAt = query.getLong(answerAudioUpdatedAtIndex)
+            loadedNote.answerAudioUpdatedAt = query.getLong(answerAudioUpdatedAtIndex)
         }
-        
+        val aiIsDubiousIndex = query.getColumnIndex(Note.AI_IS_DUBIOUS)
+        if (aiIsDubiousIndex != -1) {
+            loadedNote.isAiIsDubious = query.getInt(aiIsDubiousIndex) != 0
+        }
+        val aiDubiousReasonIndex = query.getColumnIndex(Note.AI_DUBIOUS_REASON)
+        if (aiDubiousReasonIndex != -1) {
+            loadedNote.aiDubiousReason = query.getString(aiDubiousReasonIndex)
+        }
+        val aiSuggestedQuestionIndex = query.getColumnIndex(Note.AI_SUGGESTED_QUESTION)
+        if (aiSuggestedQuestionIndex != -1) {
+            loadedNote.aiSuggestedQuestion = query.getString(aiSuggestedQuestionIndex)
+        }
+        val aiSuggestedAnswerIndex = query.getColumnIndex(Note.AI_SUGGESTED_ANSWER)
+        if (aiSuggestedAnswerIndex != -1) {
+            loadedNote.aiSuggestedAnswer = query.getString(aiSuggestedAnswerIndex)
+        }
+        val aiSuggestionStatusIndex = query.getColumnIndex(Note.AI_SUGGESTION_STATUS)
+        if (aiSuggestionStatusIndex != -1) {
+            loadedNote.aiSuggestionStatus = query.getInt(aiSuggestionStatusIndex)
+        }
+        val useTtsForQuestionIndex = query.getColumnIndex(Note.USE_TTS_FOR_QUESTION)
+        if (useTtsForQuestionIndex != -1) {
+            loadedNote.isUseTtsForQuestion = query.getInt(useTtsForQuestionIndex) != 0
+        }
+        val useTtsForAnswerIndex = query.getColumnIndex(Note.USE_TTS_FOR_ANSWER)
+        if (useTtsForAnswerIndex != -1) {
+            loadedNote.isUseTtsForAnswer = query.getInt(useTtsForAnswerIndex) != 0
+        }
+        val aiReviewedAtIndex = query.getColumnIndex(Note.AI_REVIEWED_AT)
+        if (aiReviewedAtIndex != -1) {
+            loadedNote.aiReviewedAt = query.getLong(aiReviewedAtIndex)
+        }
+        val aiReviewModelIndex = query.getColumnIndex(Note.AI_REVIEW_MODEL)
+        if (aiReviewModelIndex != -1) {
+            loadedNote.aiReviewModel = query.getString(aiReviewModelIndex)
+        }
+        val postponedAtIndex = query.getColumnIndex(Note.POSTPONED_AT)
+        if (postponedAtIndex != -1) {
+            loadedNote.postponedAt = query.getLong(postponedAtIndex)
+        }
+        val aiFeedbackIndex = query.getColumnIndex(Note.AI_FEEDBACK)
+        if (aiFeedbackIndex != -1) {
+            loadedNote.aiFeedback = query.getString(aiFeedbackIndex)
+        }
+        val aiOrigQIndex = query.getColumnIndex(Note.AI_ORIGINAL_SUGGESTED_QUESTION)
+        if (aiOrigQIndex != -1) {
+            loadedNote.aiOriginalSuggestedQuestion = query.getString(aiOrigQIndex)
+        }
+        val aiOrigAIndex = query.getColumnIndex(Note.AI_ORIGINAL_SUGGESTED_ANSWER)
+        if (aiOrigAIndex != -1) {
+            loadedNote.aiOriginalSuggestedAnswer = query.getString(aiOrigAIndex)
+        }
+        val aiDecidedAtIndex = query.getColumnIndex(Note.AI_DECIDED_AT)
+        if (aiDecidedAtIndex != -1) {
+            loadedNote.aiDecidedAt = query.getLong(aiDecidedAtIndex)
+        }
+        val markedForReviewAtIndex = query.getColumnIndex(Note.MARKED_FOR_REVIEW_AT)
+        if (markedForReviewAtIndex != -1) {
+            loadedNote.markedForReviewAt = query.getLong(markedForReviewAtIndex)
+        }
+
         val unseenString = query
                 .getString(query.getColumnIndex(Note.UNSEEN))
         var unseen = false
         if (unseenString == "1") {
             unseen = true
         }
-        note!!.isUnseen = unseen
+        loadedNote.isUnseen = unseen
         val markedString = query
                 .getString(query.getColumnIndex(Note.MARKED))
         var marked = false
         if (markedString != null && markedString == "1") {
             marked = true
         }
-        note!!.isMarked = marked
+        loadedNote.isMarked = marked
         val easiness = query.getFloat(query.getColumnIndex(Note.EASINESS))
-        note!!.easiness = easiness
+        loadedNote.easiness = easiness
         val acq_reps = query.getInt(query.getColumnIndex(Note.ACQ_REPS))
-        note!!.acq_reps = acq_reps
+        loadedNote.acq_reps = acq_reps
         val ret_reps = query.getInt(query.getColumnIndex(Note.RET_REPS))
-        note!!.ret_reps = ret_reps
+        loadedNote.ret_reps = ret_reps
         val lapses = query.getInt(query.getColumnIndex(Note.LAPSES))
-        note!!.lapses = lapses
+        loadedNote.lapses = lapses
         val acq_reps_since_lapse = query.getInt(query
                 .getColumnIndex(Note.ACQ_REPS_SINCE_LAPSE))
-        note!!.acq_reps_since_lapse = acq_reps_since_lapse
+        loadedNote.acq_reps_since_lapse = acq_reps_since_lapse
         val ret_reps_since_lapse = query.getInt(query
                 .getColumnIndex(Note.RET_REPS_SINCE_LAPSE))
-        note!!.ret_reps_since_lapse = ret_reps_since_lapse
+        loadedNote.ret_reps_since_lapse = ret_reps_since_lapse
         val next_rep = query.getInt(query.getColumnIndex(Note.NEXT_REP))
-        note!!.next_rep = next_rep
+        loadedNote.next_rep = next_rep
         val last_rep = query.getInt(query.getColumnIndex(Note.LAST_REP))
-        note!!.last_rep = last_rep
+        loadedNote.last_rep = last_rep
         val priorityColumnIndex = query.getColumnIndex(Note.PRIORITY)
         if (priorityColumnIndex == -1) {
-            note!!.priority = DEFAULT_PRIORITY
+            loadedNote.priority = DEFAULT_PRIORITY
         } else {
-            note!!.priority = query.getInt(priorityColumnIndex)
+            loadedNote.priority = query.getInt(priorityColumnIndex)
         }
         val fsrsStabilityIndex = query.getColumnIndex(Note.FSRS_STABILITY)
         if (fsrsStabilityIndex != -1) {
-            note!!.fsrsStability = query.getFloat(fsrsStabilityIndex)
+            loadedNote.fsrsStability = query.getFloat(fsrsStabilityIndex)
         }
         val fsrsDifficultyIndex = query.getColumnIndex(Note.FSRS_DIFFICULTY)
         if (fsrsDifficultyIndex != -1) {
-            note!!.fsrsDifficulty = query.getFloat(fsrsDifficultyIndex)
+            loadedNote.fsrsDifficulty = query.getFloat(fsrsDifficultyIndex)
         }
         val fsrsStateIndex = query.getColumnIndex(Note.FSRS_STATE)
         if (fsrsStateIndex != -1) {
-            note!!.fsrsState = query.getInt(fsrsStateIndex)
+            loadedNote.fsrsState = query.getInt(fsrsStateIndex)
         }
-        return note!!
+        return loadedNote
     }
 
     val last: Note?
@@ -600,6 +784,163 @@ class DbNoteEditor {
         query.close()
         result.database.close()
         return deckCount
+    }
+
+    fun getPendingAiReviewCount(): Int = getAiNoteCountByStatus(AbstractNote.AI_STATUS_PENDING)
+
+    fun getMarkedForReviewCount(): Int {
+        return try {
+            val cursor = contextForDbAccess.contentResolver.query(
+                AbstractNote.CONTENT_URI,
+                arrayOf(Note._ID),
+                "${AbstractNote.MARKED_FOR_REVIEW_AT} > 0",
+                null,
+                null
+            )
+            val count = cursor?.count ?: 0
+            cursor?.close()
+            count
+        } catch (e: Exception) {
+            e.printStackTrace()
+            0
+        }
+    }
+
+    fun getMarkedForReviewNotes(limit: Int = 200): List<Note> {
+        val notes = ArrayList<Note>()
+        try {
+            val cursor = contextForDbAccess.contentResolver.query(
+                AbstractNote.CONTENT_URI,
+                null,
+                "${AbstractNote.MARKED_FOR_REVIEW_AT} > 0",
+                null,
+                "${AbstractNote.MARKED_FOR_REVIEW_AT} DESC, ${Note._ID} DESC LIMIT $limit"
+            )
+            while (cursor != null && cursor.moveToNext()) {
+                notes.add(queryGetOneNote(cursor))
+            }
+            cursor?.close()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return notes
+    }
+
+    /**
+     * Converts any legacy PENDING suggestions to APPROVED + TTS in one batch.
+     * Leaves ai_decided_at untouched (0) so future Antigravity passes can still refine if marked.
+     */
+    fun approveAllPendingWithTts(): Int {
+        val pending = getAiNotesByStatus(AbstractNote.AI_STATUS_PENDING, 2000)
+        var count = 0
+        for (note in pending) {
+            val hasQ = !note.aiSuggestedQuestion.isNullOrBlank()
+            val hasA = !note.aiSuggestedAnswer.isNullOrBlank()
+            val values = ContentValues().apply {
+                put(AbstractNote.AI_SUGGESTION_STATUS, AbstractNote.AI_STATUS_APPROVED)
+                put(AbstractNote.USE_TTS_FOR_QUESTION, if (hasQ) 1 else 0)
+                put(AbstractNote.USE_TTS_FOR_ANSWER, if (hasA) 1 else 0)
+            }
+            updateValuesForNoteId(note.id, values)
+            count++
+        }
+        return count
+    }
+
+    fun getAiNoteCountByStatus(status: Int): Int {
+        return try {
+            val cursor = contextForDbAccess.contentResolver.query(
+                AbstractNote.CONTENT_URI,
+                arrayOf(Note._ID),
+                "${AbstractNote.AI_SUGGESTION_STATUS} = ?",
+                arrayOf(status.toString()),
+                null
+            )
+            val count = cursor?.count ?: 0
+            cursor?.close()
+            count
+        } catch (e: Exception) {
+            e.printStackTrace()
+            0
+        }
+    }
+
+    fun getPendingAiReviewNotes(limit: Int = 50): List<Note> =
+        getAiNotesByStatus(AbstractNote.AI_STATUS_PENDING, limit)
+
+    fun getAiNotesByStatus(status: Int, limit: Int = 200): List<Note> {
+        val notes = ArrayList<Note>()
+        try {
+            val cursor = contextForDbAccess.contentResolver.query(
+                AbstractNote.CONTENT_URI,
+                null,
+                "${AbstractNote.AI_SUGGESTION_STATUS} = ?",
+                arrayOf(status.toString()),
+                "${AbstractNote.AI_REVIEWED_AT} DESC, ${Note._ID} DESC LIMIT $limit"
+            )
+            while (cursor != null && cursor.moveToNext()) {
+                notes.add(queryGetOneNote(cursor))
+            }
+            cursor?.close()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return notes
+    }
+
+    fun getRecentlyPostponedNotes(withinDays: Int = 14, limit: Int = 200): List<Note> {
+        val notes = ArrayList<Note>()
+        val cutoffMs = System.currentTimeMillis() - withinDays * 86_400_000L
+        try {
+            val cursor = contextForDbAccess.contentResolver.query(
+                AbstractNote.CONTENT_URI,
+                null,
+                "${AbstractNote.POSTPONED_AT} >= ?",
+                arrayOf(cutoffMs.toString()),
+                "${AbstractNote.POSTPONED_AT} DESC LIMIT $limit"
+            )
+            while (cursor != null && cursor.moveToNext()) {
+                notes.add(queryGetOneNote(cursor))
+            }
+            cursor?.close()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return notes
+    }
+
+    fun clearPostponedAt(noteId: Int) {
+        updatePostponedAt(noteId, 0L)
+    }
+
+    fun getDeckIdToNameMap(): Map<Int, String> = queryDeck().associate { it.id to (it.name ?: "Deck #${it.id}") }
+
+    fun getNotesByIds(ids: Collection<Int>): Map<Int, Note> {
+        if (ids.isEmpty()) return emptyMap()
+        val result = HashMap<Int, Note>(ids.size)
+        val idList = ids.toList()
+        for (chunk in idList.chunked(400)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            try {
+                val cursor = contextForDbAccess.contentResolver.query(
+                    AbstractNote.CONTENT_URI,
+                    null,
+                    "${Note._ID} IN ($placeholders)",
+                    args,
+                    null
+                )
+                cursor?.use { c ->
+                    while (c.moveToNext()) {
+                        val n = queryGetOneNote(c)
+                        result[n.id] = n
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        return result
     }
 
     companion object {

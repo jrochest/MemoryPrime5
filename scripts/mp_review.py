@@ -1,0 +1,1517 @@
+#!/usr/bin/env python3
+import argparse
+import glob
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+APP_PACKAGE = "com.jrochest.mp.debug"
+DEVICE_DB_REL_PATH = "files/com.md.MemoryPrime/memory_droid.db"
+# Anchor epoch from CategorySingleton.java (Sat, 04 Sep 2010 11:00:00 GMT)
+REVIEW_START_EPOCH_MS = 1283598000000
+PRIVATE_DATA_DIR = os.path.expanduser(os.environ.get("MP_DATA_DIR", "~/MemoryPrimePrivate"))
+LOCAL_DB = os.path.join(PRIVATE_DATA_DIR, "device_data", "files", "com.md.MemoryPrime", "memory_droid.db")
+REVIEWS_DIR = os.path.join(PRIVATE_DATA_DIR, "reviews")
+REVIEWED_IDS_FILE = os.path.join(REVIEWS_DIR, "reviewed_ids.json")
+FEEDBACK_STATE_FILE = os.path.join(REVIEWS_DIR, "feedback_state.json")
+CUMULATIVE_STATE_FILE = os.path.join(REVIEWS_DIR, "cumulative_state.json")
+CUMULATIVE_REPORT_FILE = os.path.join(REVIEWS_DIR, "cumulative_report.md")
+LATEST_DEVICE_DB = os.path.join(REVIEWS_DIR, "latest_device.db")
+DEFAULT_PUSH_JSON = os.path.join(PRIVATE_DATA_DIR, "update_transcripts.json")
+
+STATUS_LABELS = {
+    0: "none",
+    1: "pending",
+    2: "approved",
+    3: "dismissed",
+}
+
+
+def open_db_readonly(db_path: str = LOCAL_DB) -> sqlite3.Connection:
+    if not os.path.exists(db_path):
+        raise FileNotFoundError(f"Database not found: {db_path}")
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def get_table_columns(conn: sqlite3.Connection, table_name: str = "notes") -> set[str]:
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {r[1] for r in rows}
+
+
+def load_reviewed_ids() -> dict[str, dict]:
+    if not os.path.exists(REVIEWED_IDS_FILE):
+        return {}
+    with open(REVIEWED_IDS_FILE, "r") as f:
+        data = json.load(f)
+    if isinstance(data, list):
+        return {str(x): {} for x in data}
+    if isinstance(data, dict):
+        return data
+    return {}
+
+
+def save_reviewed_ids(reviewed: dict[str, dict]):
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    with open(REVIEWED_IDS_FILE, "w") as f:
+        json.dump(reviewed, f, indent=2, sort_keys=True)
+
+
+def load_transcripts_override(path: str | None) -> dict[int, dict]:
+    if not path:
+        return {}
+    expanded = os.path.expanduser(path)
+    if not os.path.exists(expanded):
+        raise FileNotFoundError(f"Transcripts JSON not found: {expanded}")
+    with open(expanded, "r") as f:
+        items = json.load(f)
+    by_id: dict[int, dict] = {}
+    for item in items:
+        if isinstance(item, dict) and "id" in item:
+            by_id[int(item["id"])] = item
+    return by_id
+
+
+def parse_audio_timestamp_ms(filename: str | None) -> int | None:
+    if not filename:
+        return None
+    clean = filename.strip()
+    if clean.endswith(".m4a"):
+        clean = clean[:-4]
+    if not clean or clean.startswith("-"):
+        return None
+    try:
+        val = int(clean)
+    except ValueError:
+        return None
+    # Plausible epoch-ms range (2001 .. 2096)
+    if 1_000_000_000_000 <= val <= 4_000_000_000_000:
+        return val
+    return None
+
+
+def build_session_context(
+    conn: sqlite3.Connection,
+    target_specs: list[tuple[int, str, int | None]],
+    transcripts_override: dict[int, dict] | None = None,
+    window_ids: int = 5,
+    window_minutes: int = 45,
+    max_neighbors: int = 8,
+) -> dict[int, list[dict]]:
+    """
+    For each (note_id, category_str, audio_ts_ms), finds neighboring notes in the same deck
+    recorded within +-window_minutes (same study session) OR within +-window_ids (adjacent IDs).
+    Returns {note_id: [{id, relation, q, a}, ...]}.
+    """
+    if not target_specs:
+        return {}
+
+    overrides = transcripts_override or {}
+    cols = get_table_columns(conn, "notes")
+    has_ai_cols = "ai_suggestion_status" in cols and "ai_suggested_question" in cols
+
+    cats = sorted({cat for _, cat, _ in target_specs})
+    min_id = min(nid for nid, _, _ in target_specs) - window_ids
+    max_id = max(nid for nid, _, _ in target_specs) + window_ids
+
+    select_cols = ["_id", "category", "question", "answer", "question_transcript", "answer_transcript"]
+    if has_ai_cols:
+        select_cols.extend(["ai_suggestion_status", "ai_suggested_question", "ai_suggested_answer"])
+
+    placeholders = ",".join("?" for _ in cats)
+    # Fetch candidate neighbors in the same decks: either within a generous ID range around targets
+    # (which covers both adjacent IDs and same-session recordings).
+    id_pad = max(window_ids, 60)
+    rows = conn.execute(
+        f"SELECT {', '.join(select_cols)} FROM notes "
+        f"WHERE category IN ({placeholders}) AND _id BETWEEN ? AND ? ORDER BY _id ASC",
+        [*cats, min_id - id_pad, max_id + id_pad],
+    ).fetchall()
+
+    by_cat: dict[str, list[dict]] = {}
+    for r in rows:
+        nid = int(r["_id"])
+        cat_str = str(r["category"] or "")
+        ov = overrides.get(nid, {})
+        use_ai = has_ai_cols and int(r["ai_suggestion_status"] or 0) == 2
+        q_txt = (
+            (ov.get("questionTranscript") or "").strip()
+            or ((r["ai_suggested_question"] or "").strip() if use_ai else "")
+            or (r["question_transcript"] or "").strip()
+        )
+        a_txt = (
+            (ov.get("answerTranscript") or "").strip()
+            or ((r["ai_suggested_answer"] or "").strip() if use_ai else "")
+            or (r["answer_transcript"] or "").strip()
+        )
+        if not q_txt and not a_txt:
+            continue
+        ts_ms = parse_audio_timestamp_ms(r["question"]) or parse_audio_timestamp_ms(r["answer"])
+        by_cat.setdefault(cat_str, []).append(
+            {
+                "id": nid,
+                "ts": ts_ms,
+                "q": q_txt[:160],
+                "a": a_txt[:120],
+            }
+        )
+
+    window_ms = window_minutes * 60 * 1000
+    result: dict[int, list[dict]] = {}
+    for target_id, cat_str, target_ts in target_specs:
+        scored: list[tuple[int, int, dict]] = []
+        for cand in by_cat.get(cat_str, []):
+            cid = cand["id"]
+            if cid == target_id:
+                continue
+            id_diff = cid - target_id
+            same_session = False
+            ts_diff_min = None
+            if target_ts and cand["ts"]:
+                diff_ms = cand["ts"] - target_ts
+                if abs(diff_ms) <= window_ms:
+                    same_session = True
+                    ts_diff_min = int(round(diff_ms / 60_000.0))
+
+            if not same_session and abs(id_diff) > window_ids:
+                continue
+
+            if same_session:
+                sign = "+" if (ts_diff_min or 0) >= 0 else ""
+                relation = f"same_session ({sign}{ts_diff_min}m)"
+                priority = 0
+                distance = abs(cand["ts"] - target_ts) if (target_ts and cand["ts"]) else abs(id_diff) * 60_000
+            else:
+                sign = "+" if id_diff > 0 else ""
+                relation = f"adjacent_id ({sign}{id_diff})"
+                priority = 1
+                distance = abs(id_diff)
+
+            scored.append(
+                (
+                    priority,
+                    distance,
+                    {
+                        "id": cid,
+                        "relation": relation,
+                        "q": cand["q"],
+                        "a": cand["a"],
+                    },
+                )
+            )
+        scored.sort(key=lambda x: (x[0], x[1], x[2]["id"]))
+        chosen = [x[2] for x in scored[:max_neighbors]]
+        chosen.sort(key=lambda x: x["id"])
+        result[target_id] = chosen
+
+    return result
+
+
+def current_days_since_start() -> int:
+    return int(((int(time.time() * 1000) - REVIEW_START_EPOCH_MS) // 1000) // 86400)
+
+
+def cmd_export(args):
+    conn = open_db_readonly()
+    cols = get_table_columns(conn, "notes")
+    has_ai_reviewed_at = "ai_reviewed_at" in cols
+    has_tts_cols = "use_tts_for_question" in cols and "ai_suggestion_status" in cols
+
+    deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
+    deck_map = {str(r["_id"]): (r["name"] or f"Deck #{r['_id']}") for r in deck_rows}
+
+    reviewed_ids = {} if args.include_reviewed else load_reviewed_ids()
+    transcripts_override = load_transcripts_override(args.transcripts_json)
+
+    select_cols = [
+        "_id",
+        "category",
+        "grade",
+        "lapses",
+        "last_rep",
+        "next_rep",
+        "priority",
+        "question",
+        "answer",
+        "question_transcript",
+        "answer_transcript",
+        "question_transcript_model",
+        "answer_transcript_model",
+    ]
+    if has_ai_reviewed_at:
+        select_cols.append("ai_reviewed_at")
+    if has_tts_cols:
+        select_cols.extend(["ai_suggestion_status", "use_tts_for_question", "use_tts_for_answer"])
+
+    deck_filter = (args.deck or "").strip().lower()
+
+    if args.order == "queue":
+        days = current_days_since_start()
+        active_deck_ids = []
+        for r in deck_rows:
+            d_id = str(r["_id"])
+            d_name = r["name"] or f"Deck #{d_id}"
+            if deck_filter:
+                if deck_filter == d_id.lower() or deck_filter in d_name.lower():
+                    active_deck_ids.append(int(r["_id"]))
+            elif "inactive" not in d_name.lower():
+                active_deck_ids.append(int(r["_id"]))
+        ordered_rows = []
+        for d_id in active_deck_ids:
+            overdue = conn.execute(
+                f"SELECT {', '.join(select_cols)} FROM notes "
+                "WHERE CAST(grade AS INTEGER) >= 2 AND category = ? AND ? > next_rep ORDER BY _id ASC",
+                (d_id, days),
+            ).fetchall()
+            acq = conn.execute(
+                f"SELECT {', '.join(select_cols)} FROM notes "
+                "WHERE CAST(grade AS INTEGER) < 2 AND category = ? ORDER BY _id ASC",
+                (d_id,),
+            ).fetchall()
+            deck_q = list(overdue) + list(acq)
+            deck_q.sort(
+                key=lambda n: (
+                    (int(n["next_rep"] or 0) - int(n["last_rep"] or 0)) * 10000
+                    - (int(n["priority"]) if n["priority"] is not None else 100)
+                )
+            )
+            ordered_rows.extend(deck_q)
+    else:
+        where_clauses = []
+        params: list = []
+
+        if args.max_id is not None:
+            where_clauses.append("_id <= ?")
+            params.append(args.max_id)
+        if args.min_id is not None:
+            where_clauses.append("_id >= ?")
+            params.append(args.min_id)
+        if not args.include_reviewed and has_ai_reviewed_at:
+            where_clauses.append("(ai_reviewed_at IS NULL OR ai_reviewed_at = 0)")
+
+        where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+        sql = f"SELECT {', '.join(select_cols)} FROM notes {where_sql} ORDER BY _id DESC"
+        ordered_rows = conn.execute(sql, params).fetchall()
+
+    exported_notes = []
+    target_specs: list[tuple[int, str, int | None]] = []
+
+    for row in ordered_rows:
+        n_id = int(row["_id"])
+        if args.max_id is not None and n_id > args.max_id:
+            continue
+        if args.min_id is not None and n_id < args.min_id:
+            continue
+        if not args.include_reviewed:
+            if args.order == "queue":
+                already_tts = has_tts_cols and int(row["ai_suggestion_status"] or 0) == 2 and bool(row["use_tts_for_question"]) and bool(row["use_tts_for_answer"])
+                if already_tts or str(n_id) in reviewed_ids:
+                    continue
+            else:
+                if str(n_id) in reviewed_ids:
+                    continue
+
+        cat_str = str(row["category"] or "")
+        deck_name = deck_map.get(cat_str, f"Deck #{cat_str}")
+        if deck_filter and args.order != "queue":
+            if deck_filter != cat_str.lower() and deck_filter not in deck_name.lower():
+                continue
+
+        override = transcripts_override.get(n_id, {})
+        q_trans = override.get("questionTranscript") or row["question_transcript"] or ""
+        a_trans = override.get("answerTranscript") or row["answer_transcript"] or ""
+        q_model = override.get("questionTranscriptModel") or row["question_transcript_model"] or ""
+        a_model = override.get("answerTranscriptModel") or row["answer_transcript_model"] or ""
+
+        if not args.allow_untranscribed and not q_trans.strip() and not a_trans.strip():
+            continue
+
+        rec_ts = parse_audio_timestamp_ms(row["question"]) or parse_audio_timestamp_ms(row["answer"])
+        target_specs.append((n_id, cat_str, rec_ts))
+        exported_notes.append(
+            {
+                "id": n_id,
+                "deck": deck_name,
+                "recordedAt": fmt_epoch_ms(rec_ts or 0) if rec_ts else None,
+                "questionTranscript": q_trans.strip(),
+                "answerTranscript": a_trans.strip(),
+                "questionTranscriptModel": q_model,
+                "answerTranscriptModel": a_model,
+                "grade": int(row["grade"]) if str(row["grade"] or "").isdigit() else 0,
+                "lapses": int(row["lapses"] or 0),
+                "intervalDays": int(row["next_rep"] or 0) - int(row["last_rep"] or 0),
+                "hasQuestionAudio": bool((row["question"] or "").strip()),
+                "hasAnswerAudio": bool((row["answer"] or "").strip()),
+            }
+        )
+        if len(exported_notes) >= args.limit:
+            break
+
+    session_ctx_map = build_session_context(
+        conn,
+        target_specs,
+        transcripts_override=transcripts_override,
+    )
+    for note_obj in exported_notes:
+        ctx = session_ctx_map.get(note_obj["id"], [])
+        if ctx:
+            note_obj["sessionContext"] = ctx
+
+    conn.close()
+
+    batch_id = args.batch_id or datetime.now().strftime("batch_%Y%m%d_%H%M%S")
+    batch_dir = os.path.join(REVIEWS_DIR, batch_id)
+    os.makedirs(batch_dir, exist_ok=True)
+
+    chunk_size = max(1, args.chunk_size)
+    chunk_files = []
+    for idx in range(0, len(exported_notes), chunk_size):
+        chunk_num = (idx // chunk_size) + 1
+        chunk_name = f"chunk_{chunk_num:03d}.json"
+        chunk_path = os.path.join(batch_dir, chunk_name)
+        with open(chunk_path, "w") as f:
+            json.dump(exported_notes[idx : idx + chunk_size], f, indent=2)
+        chunk_files.append(chunk_name)
+
+    manifest = {
+        "batchId": batch_id,
+        "createdAt": int(time.time() * 1000),
+        "totalExported": len(exported_notes),
+        "chunkSize": chunk_size,
+        "chunks": chunk_files,
+        "transcriptsJson": os.path.expanduser(args.transcripts_json) if args.transcripts_json else None,
+    }
+    with open(os.path.join(batch_dir, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=2)
+
+    print(f"Exported {len(exported_notes)} notes into {batch_dir}")
+    print(f"Chunks ({len(chunk_files)}): {', '.join(chunk_files)}")
+
+
+def cmd_merge(args):
+    batch_dir = os.path.join(REVIEWS_DIR, args.batch_id)
+    if not os.path.isdir(batch_dir):
+        raise FileNotFoundError(f"Batch directory not found: {batch_dir}")
+
+    originals_by_id: dict[int, dict] = {}
+    for chunk_path in sorted(glob.glob(os.path.join(batch_dir, "chunk_*.json"))):
+        with open(chunk_path, "r") as f:
+            for item in json.load(f):
+                originals_by_id[int(item["id"])] = item
+
+    reviewed_files = sorted(glob.glob(os.path.join(batch_dir, "reviewed_chunk_*.json")))
+    if not reviewed_files:
+        raise FileNotFoundError(f"No reviewed_chunk_*.json files found in {batch_dir}")
+
+    transcripts_override: dict[int, dict] = {}
+    if args.include_transcripts:
+        transcripts_override = load_transcripts_override(args.include_transcripts)
+    else:
+        manifest_path = os.path.join(batch_dir, "manifest.json")
+        if os.path.exists(manifest_path):
+            with open(manifest_path, "r") as f:
+                manifest = json.load(f)
+            if manifest.get("transcriptsJson") and os.path.exists(manifest["transcriptsJson"]):
+                transcripts_override = load_transcripts_override(manifest["transcriptsJson"])
+
+    now_ms = int(time.time() * 1000)
+    required_keys = {"id", "isDubious", "dubiousReason", "suggestedQuestion", "suggestedAnswer"}
+
+    merged_payload = []
+    proposed_splits = []
+    retire_candidates = []
+    reviewed_ids = load_reviewed_ids()
+    applied_count = 0
+    pending_count = 0
+    clean_count = 0
+
+    for rf in reviewed_files:
+        with open(rf, "r") as f:
+            items = json.load(f)
+        if not isinstance(items, list):
+            raise ValueError(f"Expected JSON array in {rf}")
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict) or not required_keys.issubset(item.keys()):
+                missing = required_keys - set(item.keys()) if isinstance(item, dict) else required_keys
+                raise ValueError(f"Invalid review entry #{idx} in {rf}; missing {sorted(missing)}")
+
+            n_id = int(item["id"])
+            orig = originals_by_id.get(n_id, {})
+            orig_q = (orig.get("questionTranscript") or "").strip()
+            orig_a = (orig.get("answerTranscript") or "").strip()
+
+            is_dubious = bool(item["isDubious"])
+            reason = str(item["dubiousReason"] or "").strip()
+            suggested_q = str(item["suggestedQuestion"] or "").strip() or orig_q
+            suggested_a = str(item["suggestedAnswer"] or "").strip() or orig_a
+
+            has_meaningful_rewrite = (
+                (bool(suggested_q) and suggested_q != orig_q)
+                or (bool(suggested_a) and suggested_a != orig_a)
+            )
+            should_flag = is_dubious or has_meaningful_rewrite
+
+            if "aiSuggestionStatus" in item:
+                status = int(item["aiSuggestionStatus"])
+            elif should_flag or args.tts_all:
+                status = 1 if args.stage_pending else 2
+            else:
+                status = 0
+
+            if status == 2:
+                applied_count += 1
+            elif status == 1:
+                pending_count += 1
+            else:
+                clean_count += 1
+
+            default_tts_q = (status == 2) and bool(suggested_q)
+            default_tts_a = (status == 2) and bool(suggested_a)
+            use_tts_q = bool(item["useTtsForQuestion"]) if "useTtsForQuestion" in item else default_tts_q
+            use_tts_a = bool(item["useTtsForAnswer"]) if "useTtsForAnswer" in item else default_tts_a
+
+            entry = {
+                "id": n_id,
+                "aiIsDubious": should_flag,
+                "aiDubiousReason": reason,
+                "aiSuggestedQuestion": suggested_q,
+                "aiSuggestedAnswer": suggested_a,
+                "aiSuggestionStatus": status,
+                "useTtsForQuestion": use_tts_q,
+                "useTtsForAnswer": use_tts_a,
+                "aiReviewedAt": now_ms,
+                "aiReviewModel": args.model,
+            }
+            if args.clear_marked or item.get("clearMarkedForReview"):
+                entry["clearMarkedForReview"] = True
+            if item.get("forceUpdate"):
+                entry["forceUpdate"] = True
+
+            t_over = transcripts_override.get(n_id)
+            if t_over:
+                for key in (
+                    "questionTranscript",
+                    "questionTranscriptConfidence",
+                    "questionTranscriptModel",
+                    "questionTranscriptGeneratedAt",
+                    "answerTranscript",
+                    "answerTranscriptConfidence",
+                    "answerTranscriptModel",
+                    "answerTranscriptGeneratedAt",
+                ):
+                    if key in t_over:
+                        entry[key] = t_over[key]
+
+            merged_payload.append(entry)
+            raw_splits = item.get("proposedSplits")
+            if isinstance(raw_splits, list):
+                for sp in raw_splits:
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_q = str(sp.get("question") or "").strip()
+                    sp_a = str(sp.get("answer") or "").strip()
+                    if sp_q and sp_a:
+                        proposed_splits.append(
+                            {
+                                "sourceNoteId": n_id,
+                                "deck": orig.get("deck") or "",
+                                "question": sp_q,
+                                "answer": sp_a,
+                                "reason": str(sp.get("reason") or "").strip(),
+                                "batchId": args.batch_id,
+                            }
+                        )
+            if item.get("suggestRetire"):
+                retire_candidates.append(
+                    {
+                        "id": n_id,
+                        "deck": orig.get("deck") or "",
+                        "lapses": int(orig.get("lapses") or 0),
+                        "question": orig_q,
+                        "answer": orig_a,
+                        "reason": str(item.get("retireReason") or reason or "Low-ROI / chronic leech").strip(),
+                        "batchId": args.batch_id,
+                    }
+                )
+            reviewed_ids[str(n_id)] = {
+                "reviewedAt": now_ms,
+                "model": args.model,
+                "status": status,
+                "batchId": args.batch_id,
+            }
+
+    batch_payload_path = os.path.join(batch_dir, "push_payload.json")
+    with open(batch_payload_path, "w") as f:
+        json.dump(merged_payload, f, indent=2)
+
+    save_reviewed_ids(reviewed_ids)
+
+    written_paths = [batch_payload_path]
+    if proposed_splits:
+        splits_path = os.path.join(batch_dir, "proposed_splits.json")
+        with open(splits_path, "w") as f:
+            json.dump(proposed_splits, f, indent=2)
+        written_paths.append(splits_path)
+    if retire_candidates:
+        retire_path = os.path.join(batch_dir, "retire_candidates.json")
+        with open(retire_path, "w") as f:
+            json.dump(retire_candidates, f, indent=2)
+        written_paths.append(retire_path)
+    if args.output:
+        out_path = os.path.expanduser(args.output)
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        with open(out_path, "w") as f:
+            json.dump(merged_payload, f, indent=2)
+        written_paths.append(out_path)
+    elif not args.no_default_output:
+        os.makedirs(PRIVATE_DATA_DIR, exist_ok=True)
+        with open(DEFAULT_PUSH_JSON, "w") as f:
+            json.dump(merged_payload, f, indent=2)
+        written_paths.append(DEFAULT_PUSH_JSON)
+
+    print(
+        f"Merged {len(merged_payload)} reviewed notes "
+        f"(auto_applied_tts={applied_count}, pending={pending_count}, clean={clean_count}, "
+        f"proposed_splits={len(proposed_splits)}, retire_candidates={len(retire_candidates)}, model={args.model})."
+    )
+    for p in written_paths:
+        print(f"Wrote: {p}")
+
+
+def cmd_status(_args):
+    conn = open_db_readonly()
+    cols = get_table_columns(conn, "notes")
+    total_notes = conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+    with_q = conn.execute(
+        "SELECT COUNT(*) FROM notes WHERE question_transcript IS NOT NULL AND question_transcript != ''"
+    ).fetchone()[0]
+    with_a = conn.execute(
+        "SELECT COUNT(*) FROM notes WHERE answer_transcript IS NOT NULL AND answer_transcript != ''"
+    ).fetchone()[0]
+    missing_either = conn.execute(
+        """
+        SELECT COUNT(*) FROM notes
+        WHERE (question IS NOT NULL AND question != '' AND (question_transcript IS NULL OR question_transcript = ''))
+           OR (answer IS NOT NULL AND answer != '' AND (answer_transcript IS NULL OR answer_transcript = ''))
+        """
+    ).fetchone()[0]
+    models = conn.execute(
+        "SELECT question_transcript_model, COUNT(*) FROM notes GROUP BY question_transcript_model"
+    ).fetchall()
+
+    print(f"Local DB: {LOCAL_DB}")
+    print(f"Total notes: {total_notes} (Q transcripts: {with_q}, A transcripts: {with_a}, missing Q/A: {missing_either})")
+    print("Transcript models:", [(r[0], r[1]) for r in models])
+
+    if "ai_suggestion_status" in cols:
+        status_rows = conn.execute(
+            "SELECT ai_suggestion_status, COUNT(*) FROM notes GROUP BY ai_suggestion_status"
+        ).fetchall()
+        reviewed_db = conn.execute("SELECT COUNT(*) FROM notes WHERE ai_reviewed_at > 0").fetchone()[0]
+        print(f"DB AI reviewed count: {reviewed_db}, statuses: {[(r[0], r[1]) for r in status_rows]}")
+        if "ai_feedback" in cols:
+            fb_count = conn.execute(
+                "SELECT COUNT(*) FROM notes WHERE ai_feedback IS NOT NULL AND TRIM(ai_feedback) != ''"
+            ).fetchone()[0]
+            print(f"DB notes with written feedback: {fb_count}")
+        if "marked_for_review_at" in cols:
+            marked_count = conn.execute(
+                "SELECT COUNT(*) FROM notes WHERE marked_for_review_at > 0"
+            ).fetchone()[0]
+            print(f"DB notes marked for review: {marked_count}")
+    else:
+        print("DB schema is v31 (AI columns will be created on phone after app upgrade).")
+
+    conn.close()
+
+    reviewed_ids = load_reviewed_ids()
+    print(f"Local Antigravity reviewed_ids.json count: {len(reviewed_ids)}")
+    fb_state = load_feedback_state()
+    if fb_state.get("seen"):
+        print(f"Harvested user decisions tracked in feedback_state.json: {len(fb_state['seen'])}")
+    if os.path.isdir(REVIEWS_DIR):
+        batches = sorted(
+            d for d in os.listdir(REVIEWS_DIR) if os.path.isdir(os.path.join(REVIEWS_DIR, d))
+        )
+        print(f"Batches in {REVIEWS_DIR}: {batches}")
+
+
+def list_adb_devices(physical_only: bool = False) -> list[tuple[str, str]]:
+    proc = subprocess.run(
+        ["adb", "devices", "-l"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    devices = []
+    for line in proc.stdout.splitlines()[1:]:
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device":
+            if physical_only and parts[0].startswith("emulator-"):
+                continue
+            devices.append((parts[0], line))
+    return devices
+
+
+def pull_db_only(adb_serial: str | None, dest_path: str, physical_only: bool = False) -> str:
+    serial = adb_serial
+    if not serial:
+        devices = list_adb_devices(physical_only=physical_only)
+        if not devices:
+            raise RuntimeError("No connected ADB devices found. Connect your phone or pass --db <path>.")
+        if len(devices) > 1:
+            listing = "\n  ".join(desc for _, desc in devices)
+            raise RuntimeError(
+                f"Multiple ADB devices connected; pass --adb-serial <serial>:\n  {listing}"
+            )
+        serial = devices[0][0]
+
+    os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+    tmp_path = dest_path + ".tmp"
+    cmd = ["adb", "-s", serial, "exec-out", "run-as", APP_PACKAGE, "cat", DEVICE_DB_REL_PATH]
+    with open(tmp_path, "wb") as out_f:
+        proc = subprocess.run(cmd, stdout=out_f, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise RuntimeError(f"Failed to pull DB from {serial}: {err or f'exit {proc.returncode}'}")
+
+    if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise RuntimeError(f"Pulled empty database from {serial}")
+
+    try:
+        check_conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+        integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
+        check_conn.close()
+        if integrity != "ok":
+            raise RuntimeError(f"SQLite integrity check failed: {integrity}")
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+    os.replace(tmp_path, dest_path)
+    return serial
+
+
+def load_feedback_state() -> dict:
+    if not os.path.exists(FEEDBACK_STATE_FILE):
+        return {"lastHarvestedAt": 0, "seen": {}}
+    with open(FEEDBACK_STATE_FILE, "r") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        return {"lastHarvestedAt": 0, "seen": {}}
+    data.setdefault("lastHarvestedAt", 0)
+    data.setdefault("seen", {})
+    return data
+
+
+def save_feedback_state(state: dict):
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    with open(FEEDBACK_STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+
+
+def load_pushed_originals() -> dict[int, tuple[str, str]]:
+    """
+    Recover the AI's original suggested Q/A from local batch push payloads.
+    Used as a fallback for notes approved before DB v33 added ai_original_suggested_* columns.
+    """
+    originals: dict[int, tuple[str, str]] = {}
+    if not os.path.isdir(REVIEWS_DIR):
+        return originals
+    candidates = []
+    candidates.extend(glob.glob(os.path.join(REVIEWS_DIR, "*", "push_payload.json")))
+    candidates.extend(glob.glob(os.path.join(REVIEWS_DIR, "pixel_push_*.json")))
+    candidates.extend(glob.glob(os.path.join(REVIEWS_DIR, "pixel_fix_*.json")))
+    candidates.sort(key=lambda p: os.path.getmtime(p))
+
+    for path in candidates:
+        try:
+            with open(path, "r") as f:
+                data = json.load(f)
+            if not isinstance(data, list):
+                continue
+            for item in data:
+                if not isinstance(item, dict) or "id" not in item:
+                    continue
+                q = str(item.get("aiSuggestedQuestion") or "").strip()
+                a = str(item.get("aiSuggestedAnswer") or "").strip()
+                if q or a:
+                    originals[int(item["id"])] = (q, a)
+        except Exception:
+            continue
+    return originals
+
+
+def decision_signature(
+    status: int,
+    tts_q: bool,
+    tts_a: bool,
+    decided_at: int,
+    marked_at: int,
+    feedback: str,
+    final_q: str,
+    final_a: str,
+) -> str:
+    payload = json.dumps(
+        [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a],
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_cumulative_state() -> dict:
+    if not os.path.exists(CUMULATIVE_STATE_FILE):
+        return {
+            "createdAt": int(time.time() * 1000),
+            "runs": [],
+            "feedbackById": {},
+            "diagnosesById": {},
+            "proposedSplits": [],
+            "retireCandidates": {},
+            "ruleProposals": [],
+        }
+    with open(CUMULATIVE_STATE_FILE, "r") as f:
+        data = json.load(f)
+    data.setdefault("runs", [])
+    data.setdefault("feedbackById", {})
+    data.setdefault("diagnosesById", {})
+    data.setdefault("proposedSplits", [])
+    data.setdefault("retireCandidates", {})
+    data.setdefault("ruleProposals", [])
+    return data
+
+
+def save_cumulative_state(state: dict):
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    with open(CUMULATIVE_STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+
+
+def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
+    """
+    Reads all marked-for-review notes plus user-edited/dismissed/feedback notes from SQLite.
+    Returns (user_version, items).
+    """
+    conn = open_db_readonly(db_path)
+    user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+    cols = get_table_columns(conn, "notes")
+    if "ai_suggestion_status" not in cols:
+        conn.close()
+        return user_version, []
+
+    has_feedback_cols = all(
+        c in cols
+        for c in (
+            "ai_feedback",
+            "ai_original_suggested_question",
+            "ai_original_suggested_answer",
+            "ai_decided_at",
+        )
+    )
+    has_marked_col = "marked_for_review_at" in cols
+
+    deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
+    deck_map = {str(r["_id"]): (r["name"] or f"Deck #{r['_id']}") for r in deck_rows}
+
+    select_cols = [
+        "_id",
+        "category",
+        "question",
+        "answer",
+        "question_transcript",
+        "answer_transcript",
+        "ai_dubious_reason",
+        "ai_suggested_question",
+        "ai_suggested_answer",
+        "ai_suggestion_status",
+        "use_tts_for_question",
+        "use_tts_for_answer",
+        "ai_reviewed_at",
+        "ai_review_model",
+    ]
+    where_parts = ["ai_suggestion_status IN (2, 3)"]
+    if has_feedback_cols:
+        select_cols.extend(
+            [
+                "ai_feedback",
+                "ai_original_suggested_question",
+                "ai_original_suggested_answer",
+                "ai_decided_at",
+            ]
+        )
+        where_parts.append("(ai_feedback IS NOT NULL AND TRIM(ai_feedback) != '')")
+        where_parts.append("ai_decided_at > 0")
+    if has_marked_col:
+        select_cols.append("marked_for_review_at")
+        where_parts.append("marked_for_review_at > 0")
+
+    order_terms = []
+    if has_marked_col:
+        order_terms.append("marked_for_review_at DESC")
+    if has_feedback_cols:
+        order_terms.append("ai_decided_at DESC")
+    order_terms.append("_id DESC")
+
+    sql = f"SELECT {', '.join(select_cols)} FROM notes WHERE {' OR '.join(where_parts)} ORDER BY {', '.join(order_terms)}"
+    rows = conn.execute(sql).fetchall()
+
+    pushed_originals = load_pushed_originals()
+    items = []
+    marked_specs: list[tuple[int, str, int | None]] = []
+
+    for row in rows:
+        n_id = int(row["_id"])
+        status_code = int(row["ai_suggestion_status"] or 0)
+        tts_q = bool(row["use_tts_for_question"])
+        tts_a = bool(row["use_tts_for_answer"])
+        decided_at = int(row["ai_decided_at"] or 0) if has_feedback_cols else 0
+        marked_at = int(row["marked_for_review_at"] or 0) if has_marked_col else 0
+        feedback = (row["ai_feedback"] or "").strip() if has_feedback_cols else ""
+        final_q = (row["ai_suggested_question"] or "").strip()
+        final_a = (row["ai_suggested_answer"] or "").strip()
+
+        db_orig_q = (row["ai_original_suggested_question"] or "").strip() if has_feedback_cols else ""
+        db_orig_a = (row["ai_original_suggested_answer"] or "").strip() if has_feedback_cols else ""
+        if db_orig_q or db_orig_a:
+            ai_orig_q, ai_orig_a = db_orig_q, db_orig_a
+            orig_source = "db"
+        elif n_id in pushed_originals:
+            ai_orig_q, ai_orig_a = pushed_originals[n_id]
+            orig_source = "batch_payload"
+        else:
+            ai_orig_q, ai_orig_a = "", ""
+            orig_source = "unavailable"
+
+        user_edited_q = bool(ai_orig_q) and ai_orig_q != final_q
+        user_edited_a = bool(ai_orig_a) and ai_orig_a != final_a
+
+        if tts_q and tts_a:
+            tts_mode = "tts_both"
+        elif tts_q:
+            tts_mode = "tts_q"
+        elif tts_a:
+            tts_mode = "tts_a"
+        else:
+            tts_mode = "text_only"
+
+        signals = []
+        if marked_at > 0:
+            signals.append("marked")
+        if feedback:
+            signals.append("feedback")
+        if user_edited_q:
+            signals.append("edited_q")
+        if user_edited_a:
+            signals.append("edited_a")
+        if status_code == 3:
+            signals.append("dismissed")
+        elif status_code == 2 and decided_at > 0 and not signals:
+            signals.append("approved_as_is")
+        elif status_code == 2 and decided_at == 0 and not signals:
+            signals.append("auto_applied")
+
+        cat_str = str(row["category"] or "")
+        rec_ts = parse_audio_timestamp_ms(row["question"]) or parse_audio_timestamp_ms(row["answer"])
+        if marked_at > 0:
+            marked_specs.append((n_id, cat_str, rec_ts))
+        items.append(
+            {
+                "id": n_id,
+                "deck": deck_map.get(cat_str, f"Deck #{cat_str}"),
+                "recordedAt": fmt_epoch_ms(rec_ts or 0) if rec_ts else None,
+                "status": STATUS_LABELS.get(status_code, str(status_code)),
+                "statusCode": status_code,
+                "ttsMode": tts_mode,
+                "markedForReview": marked_at > 0,
+                "markedForReviewAt": marked_at,
+                "decidedAt": decided_at,
+                "reviewedAt": int(row["ai_reviewed_at"] or 0),
+                "reviewModel": row["ai_review_model"] or "",
+                "dubiousReason": (row["ai_dubious_reason"] or "").strip(),
+                "questionAudio": (row["question"] or "").strip(),
+                "answerAudio": (row["answer"] or "").strip(),
+                "originalTranscriptQ": (row["question_transcript"] or "").strip(),
+                "originalTranscriptA": (row["answer_transcript"] or "").strip(),
+                "aiOriginalSuggestedQ": ai_orig_q,
+                "aiOriginalSuggestedA": ai_orig_a,
+                "originalSuggestionSource": orig_source,
+                "finalQ": final_q,
+                "finalA": final_a,
+                "userEditedQ": user_edited_q,
+                "userEditedA": user_edited_a,
+                "feedback": feedback,
+                "signalKinds": signals,
+                "signature": decision_signature(
+                    status_code, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a
+                ),
+            }
+        )
+    if marked_specs:
+        ctx_map = build_session_context(conn, marked_specs)
+        for item in items:
+            ctx = ctx_map.get(item["id"], [])
+            if ctx:
+                item["sessionContext"] = ctx
+    conn.close()
+    return user_version, items
+
+
+def cmd_pull_feedback(args):
+    source_desc: str
+    if args.db:
+        db_path = os.path.expanduser(args.db)
+        source_desc = f"file:{db_path}"
+    else:
+        serial = pull_db_only(args.adb_serial, LATEST_DEVICE_DB, physical_only=args.physical_only)
+        db_path = LATEST_DEVICE_DB
+        source_desc = f"adb:{serial}"
+        if args.update_local_db:
+            os.makedirs(os.path.dirname(LOCAL_DB) or ".", exist_ok=True)
+            tmp_local = LOCAL_DB + ".tmp"
+            shutil.copy2(LATEST_DEVICE_DB, tmp_local)
+            os.replace(tmp_local, LOCAL_DB)
+            print(f"Also refreshed local DB copy at {LOCAL_DB}")
+
+    user_version, all_items = extract_decisions_from_db(db_path)
+    if user_version < 32:
+        print(f"Database (v{user_version}) has no AI suggestion columns yet; nothing to harvest.")
+        return
+
+    state = load_feedback_state()
+    seen: dict = state.get("seen", {})
+
+    now_ms = int(time.time() * 1000)
+    items = []
+    pending_state_updates: dict[str, dict] = {}
+
+    for item in all_items:
+        # Skip purely auto-applied notes that have no mark, edit, dismissal, or written feedback
+        # unless --all was explicitly requested.
+        if not args.all and item["signalKinds"] == ["auto_applied"]:
+            continue
+
+        n_id = item["id"]
+        sig = item["signature"]
+        prev = seen.get(str(n_id))
+        if not args.all and isinstance(prev, dict) and prev.get("signature") == sig:
+            continue
+
+        clean_item = {k: v for k, v in item.items() if k != "signature"}
+        items.append(clean_item)
+        pending_state_updates[str(n_id)] = {
+            "signature": sig,
+            "harvestedAt": now_ms,
+            "status": item["statusCode"],
+            "decidedAt": item["decidedAt"],
+            "markedForReviewAt": item["markedForReviewAt"],
+        }
+
+    summary = {
+        "total": len(items),
+        "marked": sum(1 for x in items if x["markedForReview"]),
+        "withFeedback": sum(1 for x in items if x["feedback"]),
+        "userEdited": sum(1 for x in items if x["userEditedQ"] or x["userEditedA"]),
+        "dismissed": sum(1 for x in items if x["statusCode"] == 3),
+        "approvedAsIs": sum(1 for x in items if x["signalKinds"] == ["approved_as_is"]),
+    }
+
+    print(
+        f"Pulled feedback from {source_desc} (DB v{user_version}): "
+        f"{summary['total']} new items "
+        f"(marked={summary['marked']}, withFeedback={summary['withFeedback']}, "
+        f"userEdited={summary['userEdited']}, dismissed={summary['dismissed']}, "
+        f"approvedAsIs={summary['approvedAsIs']})."
+    )
+
+    if not items and not args.output:
+        print("No new marked notes, feedback, or decisions since last harvest.")
+        return
+
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    if args.output:
+        out_path = os.path.expanduser(args.output)
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    else:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(REVIEWS_DIR, f"feedback_{ts}.json")
+
+    report = {
+        "generatedAt": now_ms,
+        "dbVersion": user_version,
+        "source": source_desc,
+        "summary": summary,
+        "items": items,
+    }
+    with open(out_path, "w") as f:
+        json.dump(report, f, indent=2)
+    print(f"Wrote feedback report: {out_path}")
+
+    if not args.dry_run and pending_state_updates:
+        seen.update(pending_state_updates)
+        state["lastHarvestedAt"] = now_ms
+        state["seen"] = seen
+        save_feedback_state(state)
+        print(f"Updated feedback state ({len(seen)} tracked decisions): {FEEDBACK_STATE_FILE}")
+    elif args.dry_run:
+        print("Dry run: feedback_state.json not modified.")
+
+
+def fmt_epoch_ms(ts_ms: int) -> str:
+    if not ts_ms:
+        return "—"
+    return datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d %H:%M")
+
+
+def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    runs = state.get("runs", [])
+    diagnoses = state.get("diagnosesById", {})
+    feedback_items = sorted(
+        state.get("feedbackById", {}).values(),
+        key=lambda x: (x.get("decidedAt", 0), x.get("id", 0)),
+        reverse=True,
+    )
+    rule_proposals = state.get("ruleProposals", [])
+    proposed_splits = state.get("proposedSplits", [])
+    retire_candidates = sorted(
+        state.get("retireCandidates", {}).values(),
+        key=lambda x: (x.get("lapses", 0), x.get("id", 0)),
+        reverse=True,
+    )
+
+    lines = [
+        "# Memory Prime Cumulative Antigravity Review Report",
+        "",
+        f"*Last updated: {now_str} — Stored privately outside Git at `{CUMULATIVE_REPORT_FILE}`*",
+        "",
+        "## Summary",
+        f"- **Currently marked for review on phone:** {len(marked_items)}",
+        f"- **Unreviewed user edits / dismissals / 'Why?' notes:** {len(feedback_items)}",
+        f"- **Proposed split / new cards waiting for OK:** {len(proposed_splits)}",
+        f"- **Candidates to retire / delete (never auto-deleted):** {len(retire_candidates)}",
+        f"- **Nightly / sync runs since last clear:** {len(runs)}",
+        f"- **Proposed `docs/note_rules.md` updates waiting for OK:** {len(rule_proposals)}",
+        "",
+    ]
+
+    if runs:
+        lines.extend(
+            [
+                "## Run History (Since Last Review)",
+                "| Date | Status / Note | Transcribed | Reviewed | Auto-Applied | Marked | Backup |",
+                "|------|---------------|-------------|----------|--------------|--------|--------|",
+            ]
+        )
+        for r in runs[-30:]:
+            lines.append(
+                f"| {r.get('timestamp', '—')} | {r.get('note', '—')} | "
+                f"{r.get('transcribed', 0)} | {r.get('reviewed', 0)} | "
+                f"{r.get('autoApplied', 0)} | {r.get('markedCount', 0)} | "
+                f"{os.path.basename(r.get('backupPath', '') or '—')} |"
+            )
+        lines.append("")
+
+    lines.append(f"## Marked Notes for Discussion ({len(marked_items)})")
+    if not marked_items:
+        lines.append("_No notes are currently marked for review._")
+        lines.append("")
+    else:
+        for item in marked_items:
+            nid = str(item["id"])
+            diag = diagnoses.get(nid, {})
+            lines.append(f"### Note #{item['id']} — {item['deck']}")
+            lines.append(
+                f"- **Marked:** {fmt_epoch_ms(item['markedForReviewAt'])} | "
+                f"**Status:** `{item['status']}` (`{item['ttsMode']}`) | "
+                f"**Model:** `{item['reviewModel'] or '—'}`"
+            )
+            if item["questionAudio"] or item["answerAudio"]:
+                lines.append(f"- **Audio files:** Q=`{item['questionAudio']}`, A=`{item['answerAudio']}`")
+            lines.append(f"- **Original Transcript Q:** {item['originalTranscriptQ'] or '(none)'}")
+            lines.append(f"- **Original Transcript A:** {item['originalTranscriptA'] or '(none)'}")
+            if item["finalQ"] or item["finalA"]:
+                lines.append(f"- **Current AI Q:** {item['finalQ'] or '(none)'}")
+                lines.append(f"- **Current AI A:** {item['finalA'] or '(none)'}")
+            if item["dubiousReason"]:
+                lines.append(f"- **AI Reason:** {item['dubiousReason']}")
+            if item["feedback"]:
+                lines.append(f"- **Your 'Why?' Feedback:** {item['feedback']}")
+            if item.get("sessionContext"):
+                lines.append("- **Session / Cluster Context:**")
+                for nb in item["sessionContext"]:
+                    lines.append(f"  - `#{nb['id']}` ({nb['relation']}): Q: {nb['q']} → A: {nb['a']}")
+            if diag:
+                if diag.get("diagnosis"):
+                    lines.append(f"- **Antigravity Diagnosis:** {diag['diagnosis']}")
+                if diag.get("proposedQuestion"):
+                    lines.append(f"- **Proposed Fix Q:** {diag['proposedQuestion']}")
+                if diag.get("proposedAnswer"):
+                    lines.append(f"- **Proposed Fix A:** {diag['proposedAnswer']}")
+                if diag.get("proposedRule"):
+                    lines.append(f"- **Possible Rule Tweak:** {diag['proposedRule']}")
+            lines.append("")
+
+    lines.append(f"## Other User Edits, Dismissals & 'Why?' Feedback ({len(feedback_items)})")
+    if not feedback_items:
+        lines.append("_No additional unreviewed on-device edits or dismissals._")
+        lines.append("")
+    else:
+        for item in feedback_items:
+            signals_str = ", ".join(item.get("signalKinds", []))
+            lines.append(f"### Note #{item['id']} — {item['deck']} ({signals_str})")
+            lines.append(
+                f"- **Decided:** {fmt_epoch_ms(item.get('decidedAt', 0))} | "
+                f"**Status:** `{item.get('status')}` (`{item.get('ttsMode')}`)"
+            )
+            if item.get("aiOriginalSuggestedQ") and item.get("userEditedQ"):
+                lines.append(f"- **AI Original Q:** {item['aiOriginalSuggestedQ']}")
+                lines.append(f"- **Your Edited Q:** {item['finalQ']}")
+            if item.get("aiOriginalSuggestedA") and item.get("userEditedA"):
+                lines.append(f"- **AI Original A:** {item['aiOriginalSuggestedA']}")
+                lines.append(f"- **Your Edited A:** {item['finalA']}")
+            if item.get("statusCode") == 3:
+                lines.append(f"- **Dismissed AI Q:** {item.get('finalQ') or '(none)'}")
+                lines.append(f"- **Dismissed AI A:** {item.get('finalA') or '(none)'}")
+            if item.get("feedback"):
+                lines.append(f"- **Your 'Why?' Feedback:** {item['feedback']}")
+            lines.append("")
+
+    if proposed_splits:
+        lines.append(f"## Proposed Split / New Cards ({len(proposed_splits)})")
+        for idx, sp in enumerate(proposed_splits, 1):
+            src = f"from Note #{sp['sourceNoteId']}" if sp.get("sourceNoteId") else "new card"
+            deck_lbl = f" • {sp['deck']}" if sp.get("deck") else ""
+            lines.append(f"### Split #{idx} ({src}{deck_lbl})")
+            lines.append(f"- **Q:** {sp['question']}")
+            lines.append(f"- **A:** {sp['answer']}")
+            if sp.get("reason"):
+                lines.append(f"- **Why:** {sp['reason']}")
+            lines.append("")
+
+    if retire_candidates:
+        lines.append(f"## Candidates to Retire / Delete ({len(retire_candidates)})")
+        for rc in retire_candidates:
+            deck_lbl = f" • {rc['deck']}" if rc.get("deck") else ""
+            lines.append(f"### Note #{rc['id']}{deck_lbl} (lapses={rc.get('lapses', 0)})")
+            lines.append(f"- **Q:** {rc.get('question') or '(none)'}")
+            lines.append(f"- **A:** {rc.get('answer') or '(none)'}")
+            lines.append(f"- **Why retire:** {rc.get('reason') or 'Low utility / chronic leech'}")
+            lines.append("")
+
+    if rule_proposals:
+        lines.append(f"## Proposed `docs/note_rules.md` Updates ({len(rule_proposals)})")
+        for idx, prop in enumerate(rule_proposals, 1):
+            lines.append(f"{idx}. {prop}")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def cmd_update_report(args):
+    state = load_cumulative_state()
+    db_path = os.path.expanduser(args.db) if args.db else (LATEST_DEVICE_DB if os.path.exists(LATEST_DEVICE_DB) else LOCAL_DB)
+
+    marked_items: list[dict] = []
+    if db_path and os.path.exists(db_path):
+        _ver, all_items = extract_decisions_from_db(db_path)
+        for item in all_items:
+            clean = {k: v for k, v in item.items() if k != "signature"}
+            if item["markedForReview"]:
+                marked_items.append(clean)
+            elif any(s in item["signalKinds"] for s in ("feedback", "edited_q", "edited_a", "dismissed")):
+                state["feedbackById"][str(item["id"])] = clean
+
+    if args.diagnosis_json:
+        diag_path = os.path.expanduser(args.diagnosis_json)
+        with open(diag_path, "r") as f:
+            diag_data = json.load(f)
+        if isinstance(diag_data, list):
+            for entry in diag_data:
+                if isinstance(entry, dict) and "id" in entry:
+                    state["diagnosesById"][str(entry["id"])] = entry
+                    rule_txt = str(entry.get("proposedRule") or "").strip()
+                    if rule_txt and rule_txt not in state["ruleProposals"]:
+                        state["ruleProposals"].append(rule_txt)
+
+    if args.splits_json:
+        splits_path = os.path.expanduser(args.splits_json)
+        if os.path.exists(splits_path):
+            with open(splits_path, "r") as f:
+                splits_data = json.load(f)
+            if isinstance(splits_data, list):
+                existing_keys = {
+                    (x.get("sourceNoteId"), x.get("question"), x.get("answer"))
+                    for x in state["proposedSplits"]
+                }
+                for sp in splits_data:
+                    if isinstance(sp, dict) and sp.get("question") and sp.get("answer"):
+                        key = (sp.get("sourceNoteId"), sp.get("question"), sp.get("answer"))
+                        if key not in existing_keys:
+                            state["proposedSplits"].append(sp)
+                            existing_keys.add(key)
+
+    if args.retire_json:
+        retire_path = os.path.expanduser(args.retire_json)
+        if os.path.exists(retire_path):
+            with open(retire_path, "r") as f:
+                retire_data = json.load(f)
+            if isinstance(retire_data, list):
+                for rc in retire_data:
+                    if isinstance(rc, dict) and "id" in rc:
+                        state["retireCandidates"][str(rc["id"])] = rc
+
+    if args.rule_proposal:
+        for prop in args.rule_proposal:
+            clean_prop = prop.strip()
+            if clean_prop and clean_prop not in state["ruleProposals"]:
+                state["ruleProposals"].append(clean_prop)
+
+    if args.run_note or args.transcribed or args.reviewed or args.auto_applied or args.backup_path:
+        state["runs"].append(
+            {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "note": args.run_note or "Sync run",
+                "transcribed": args.transcribed,
+                "reviewed": args.reviewed,
+                "autoApplied": args.auto_applied,
+                "markedCount": len(marked_items),
+                "backupPath": args.backup_path or "",
+            }
+        )
+
+    # Drop stale diagnoses for notes that are no longer marked.
+    active_marked_ids = {str(x["id"]) for x in marked_items}
+    state["diagnosesById"] = {k: v for k, v in state["diagnosesById"].items() if k in active_marked_ids}
+
+    save_cumulative_state(state)
+    md = render_cumulative_markdown(state, marked_items)
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    with open(CUMULATIVE_REPORT_FILE, "w") as f:
+        f.write(md)
+
+    print(
+        f"Updated cumulative report: {CUMULATIVE_REPORT_FILE} "
+        f"(marked={len(marked_items)}, feedback={len(state['feedbackById'])}, "
+        f"proposedSplits={len(state['proposedSplits'])}, runs={len(state['runs'])}, "
+        f"ruleProposals={len(state['ruleProposals'])})."
+    )
+
+
+def cmd_clear_report(args):
+    if os.path.exists(CUMULATIVE_REPORT_FILE):
+        archive_dir = os.path.join(REVIEWS_DIR, "archive")
+        os.makedirs(archive_dir, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        archive_path = os.path.join(archive_dir, f"report_{ts}.md")
+        shutil.copy2(CUMULATIVE_REPORT_FILE, archive_path)
+        print(f"Archived previous report to: {archive_path}")
+
+    state = {
+        "createdAt": int(time.time() * 1000),
+        "runs": [],
+        "feedbackById": {},
+        "diagnosesById": {},
+        "proposedSplits": [],
+        "retireCandidates": {},
+        "ruleProposals": [],
+    }
+    save_cumulative_state(state)
+
+    db_path = os.path.expanduser(args.db) if args.db else (LATEST_DEVICE_DB if os.path.exists(LATEST_DEVICE_DB) else LOCAL_DB)
+    marked_items = []
+    if db_path and os.path.exists(db_path):
+        _ver, all_items = extract_decisions_from_db(db_path)
+        marked_items = [{k: v for k, v in x.items() if k != "signature"} for x in all_items if x["markedForReview"]]
+
+    md = render_cumulative_markdown(state, marked_items)
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    with open(CUMULATIVE_REPORT_FILE, "w") as f:
+        f.write(md)
+    print(f"Reset cumulative report (still-marked notes carried forward: {len(marked_items)}): {CUMULATIVE_REPORT_FILE}")
+
+
+def cmd_approve_splits(args):
+    if args.splits_json:
+        src_path = os.path.expanduser(args.splits_json)
+        with open(src_path, "r") as f:
+            splits = json.load(f)
+    else:
+        state = load_cumulative_state()
+        splits = state.get("proposedSplits", [])
+
+    if not isinstance(splits, list) or not splits:
+        print("No proposed splits found.")
+        return
+
+    selected_indices: set[int] | None = None
+    if args.indices:
+        selected_indices = {int(x.strip()) for x in args.indices.split(",") if x.strip()}
+
+    now_ms = int(time.time() * 1000)
+    payload = []
+    for idx, sp in enumerate(splits, 1):
+        if selected_indices is not None and idx not in selected_indices:
+            continue
+        q = str(sp.get("question") or "").strip()
+        a = str(sp.get("answer") or "").strip()
+        if not q or not a:
+            continue
+        entry: dict = {
+            "createNew": True,
+            "aiSuggestedQuestion": q,
+            "aiSuggestedAnswer": a,
+            "aiDubiousReason": str(sp.get("reason") or "Split card created by Antigravity").strip(),
+            "aiReviewedAt": now_ms,
+            "aiReviewModel": args.model,
+        }
+        if sp.get("sourceNoteId"):
+            entry["sourceNoteId"] = int(sp["sourceNoteId"])
+        if sp.get("category"):
+            entry["category"] = int(sp["category"])
+        payload.append(entry)
+
+    if not payload:
+        print("No matching split cards selected.")
+        return
+
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    out_path = os.path.expanduser(args.output) if args.output else os.path.join(
+        REVIEWS_DIR, f"approved_splits_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    )
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    with open(out_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    print(f"Wrote {len(payload)} createNew TTS split card(s) to: {out_path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Memory Prime AI Review Export, Merge & Cumulative Report CLI")
+    subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+    exp = subparsers.add_parser("export", help="Export unreviewed notes for Antigravity review")
+    exp.add_argument("--limit", type=int, default=50, help="Max notes to export (default: 50)")
+    exp.add_argument("--chunk-size", type=int, default=25, help="Notes per chunk file (default: 25)")
+    exp.add_argument("--order", choices=["newest", "queue"], default="newest", help="Export order: newest (_id DESC) or active review queue order")
+    exp.add_argument("--max-id", type=int, default=None, help="Only export notes with _id <= max-id")
+    exp.add_argument("--min-id", type=int, default=None, help="Only export notes with _id >= min-id")
+    exp.add_argument("--deck", default=None, help="Filter by deck id or substring")
+    exp.add_argument("--include-reviewed", action="store_true", help="Include previously reviewed notes")
+    exp.add_argument("--allow-untranscribed", action="store_true", help="Include notes even if currently lacking transcripts")
+    exp.add_argument("--batch-id", default=None, help="Batch folder name under reviews/")
+    exp.add_argument("--transcripts-json", default=None, help="Overlay fresh transcripts JSON (e.g. mlx-whisper output)")
+    exp.set_defaults(func=cmd_export)
+
+    mrg = subparsers.add_parser("merge", help="Merge reviewed_chunk_*.json files into push JSON (auto-applies text + TTS by default)")
+    mrg.add_argument("--batch-id", required=True, help="Batch folder name under reviews/")
+    mrg.add_argument("--output", default=None, help="Additional explicit output JSON path")
+    mrg.add_argument(
+        "--model",
+        default="antigravity-gemini-4-neon",
+        help="Model tag stamped in ai_review_model (default: antigravity-gemini-4-neon)",
+    )
+    mrg.add_argument("--include-transcripts", default=None, help="Overlay fresh transcripts JSON when merging")
+    mrg.add_argument(
+        "--tts-all",
+        action="store_true",
+        help="Enable normalized TTS (status=2) on ALL merged notes, even clean ones with no rewrite",
+    )
+    mrg.add_argument(
+        "--stage-pending",
+        action="store_true",
+        help="Stage revised notes as PENDING (status=1, TTS off) instead of auto-applying text + TTS",
+    )
+    mrg.add_argument(
+        "--clear-marked",
+        action="store_true",
+        help="Set clearMarkedForReview=true on merged entries (use when pushing fixes for marked notes)",
+    )
+    mrg.add_argument(
+        "--no-default-output",
+        action="store_true",
+        help="Write only <batch_dir>/push_payload.json without overwriting ~/MemoryPrimePrivate/update_transcripts.json",
+    )
+    mrg.set_defaults(func=cmd_merge)
+
+    fb = subparsers.add_parser(
+        "pull-feedback",
+        help="Pull only the DB from Android and harvest marked notes, user edits, dismissals, and 'Why?' feedback",
+    )
+    fb.add_argument("--adb-serial", default=None, help="ADB device serial (required if multiple devices connected)")
+    fb.add_argument(
+        "--physical-only",
+        action="store_true",
+        help="Ignore emulator-* devices when auto-selecting an ADB device",
+    )
+    fb.add_argument("--db", default=None, help="Read an existing SQLite DB file instead of pulling via ADB")
+    fb.add_argument("--all", action="store_true", help="Include previously harvested decisions too")
+    fb.add_argument("--dry-run", action="store_true", help="Write report without updating feedback_state.json")
+    fb.add_argument("--output", default=None, help="Explicit output path for the feedback JSON report")
+    fb.add_argument(
+        "--update-local-db",
+        action="store_true",
+        help="Also copy the pulled DB over ~/MemoryPrimePrivate/device_data/.../memory_droid.db",
+    )
+    fb.set_defaults(func=cmd_pull_feedback)
+
+    rep = subparsers.add_parser(
+        "update-report",
+        help="Update cumulative_report.md with nightly stats, marked notes, feedback, and Antigravity diagnoses",
+    )
+    rep.add_argument("--db", default=None, help="SQLite DB to inspect (default: latest_device.db or device_data DB)")
+    rep.add_argument("--run-note", default=None, help="One-line summary of this run")
+    rep.add_argument("--transcribed", type=int, default=0, help="Count of notes transcribed in this run")
+    rep.add_argument("--reviewed", type=int, default=0, help="Count of notes reviewed in this run")
+    rep.add_argument("--auto-applied", type=int, default=0, help="Count of notes auto-applied with TTS in this run")
+    rep.add_argument("--backup-path", default=None, help="Backup snapshot path recorded for this run")
+    rep.add_argument("--diagnosis-json", default=None, help="JSON list of {id, diagnosis, proposedQuestion, proposedAnswer, proposedRule}")
+    rep.add_argument("--splits-json", default=None, help="JSON list of proposed split/new cards from mp_review.py merge")
+    rep.add_argument("--retire-json", default=None, help="JSON list of low-ROI / leech retire candidates from mp_review.py merge")
+    rep.add_argument("--rule-proposal", action="append", default=None, help="Generic proposed docs/note_rules.md update (repeatable)")
+    rep.set_defaults(func=cmd_update_report)
+
+    clr = subparsers.add_parser(
+        "clear-report",
+        help="Archive cumulative_report.md and reset run log / acknowledged feedback after discussing with user",
+    )
+    clr.add_argument("--db", default=None, help="SQLite DB to check for any notes still marked on phone")
+    clr.set_defaults(func=cmd_clear_report)
+
+    ap = subparsers.add_parser(
+        "approve-splits",
+        help="Build a createNew TTS-only push JSON from proposed splits (in cumulative_state.json or --splits-json)",
+    )
+    ap.add_argument("--splits-json", default=None, help="Source proposed_splits.json (defaults to cumulative_state.json)")
+    ap.add_argument("--indices", default=None, help="1-based comma-separated split indices to include (default: all)")
+    ap.add_argument("--output", default=None, help="Output push JSON path")
+    ap.add_argument("--model", default="antigravity-gemini-4-neon", help="Model tag stamped in ai_review_model")
+    ap.set_defaults(func=cmd_approve_splits)
+
+    st = subparsers.add_parser("status", help="Show DB and Antigravity review coverage")
+    st.set_defaults(func=cmd_status)
+
+    args = parser.parse_args()
+    try:
+        args.func(args)
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
