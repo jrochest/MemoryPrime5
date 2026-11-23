@@ -2,6 +2,7 @@ package com.md
 
 import com.md.modesetters.PlaybackRepeatCoordinator
 import com.md.modesetters.PracticeModeStateHandler
+import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
 import com.md.provider.Note
 import com.md.workers.GeminiNoteWorker
@@ -244,5 +245,12 @@ class AiNoteFeaturesTest {
         coordinator.clearForNewNotePart()
         assertFalse(coordinator.isPostponedNow())
         assertEquals(2_000L, coordinator.remainingWaitMs(playbackFinishedAtMs = 5_000L))
+    }
+
+    @Test
+    fun ttsSpeaker_usesTwentyPercentFasterSpeechRates() {
+        assertEquals(1.2f, TtsSpeaker.DEFAULT_SPEECH_RATE, 0.001f)
+        assertEquals(1.2f, TtsSpeaker.speechRateFor(speedUp = false), 0.001f)
+        assertEquals(1.68f, TtsSpeaker.speechRateFor(speedUp = true), 0.001f)
     }
 }

@@ -20,6 +20,12 @@ enum class TtsSpeakResult {
 }
 
 object TtsSpeaker : TextToSpeech.OnInitListener {
+    internal const val DEFAULT_SPEECH_RATE = 1.2f
+    internal const val SPEED_UP_SPEECH_RATE = 1.68f
+
+    internal fun speechRateFor(speedUp: Boolean): Float =
+        if (speedUp) SPEED_UP_SPEECH_RATE else DEFAULT_SPEECH_RATE
+
     private var tts: TextToSpeech? = null
     private var statusResult: Int? = null
     private val utteranceCounter = AtomicLong(0L)
@@ -58,7 +64,7 @@ object TtsSpeaker : TextToSpeech.OnInitListener {
         activeAnnouncement.getAndSet(utteranceId to deferred)?.second?.complete(Unit)
         currentUtteranceId.set(utteranceId)
 
-        engine.setSpeechRate(1.0f)
+        engine.setSpeechRate(DEFAULT_SPEECH_RATE)
         val code = engine.speak(message, QUEUE_FLUSH, params, utteranceId)
         if (code != TextToSpeech.SUCCESS) {
             deferred.complete(Unit)
@@ -123,7 +129,7 @@ object TtsSpeaker : TextToSpeech.OnInitListener {
                 }
                 try {
                     currentUtteranceId.set(utteranceId)
-                    engine.setSpeechRate(if (speedUp) 1.4f else 1.0f)
+                    engine.setSpeechRate(speechRateFor(speedUp))
                     val code = engine.speak(message, QUEUE_FLUSH, Bundle(), utteranceId)
                     if (code == TextToSpeech.ERROR) {
                         pendingCallbacks.remove(utteranceId)
