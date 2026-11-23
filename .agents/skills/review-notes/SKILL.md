@@ -41,52 +41,59 @@ Use this skill for both:
    - **On-Demand Subtle Hints & `[Ambiguous]` Feedback:** Always populate `"hint"` (a subtle, zero-spoiler 4–12 word retrieval nudge shown only if the user taps **Hint**; never contain any non-stopword or stem from `suggestedAnswer`, and complement rather than repeat any in-question NATO cue). Leave `"hint": ""` only for strict 50/50 binary choices or private numeric IDs. When a marked note carries `[Ambiguous]`, tighten its question directly with clarifying context, contrast, 3-option multiple choice (for open-ended numeric stats), or a concise phonetic/initialism/mnemonic cue so only one answer fits.
    - **Fact-Checking, Audio Inspection & TTS Hygiene:** Verify uncertain factual claims via `search_web` (prefixing `"Fact-check: ..."` in `dubiousReason` when correcting errors, myths, or causal inversions). When a transcript looks garbled, clipped, or like a song snippet, inspect the original `.m4a` clip directly via `read_file` (`~/MemoryPrimePrivate/device_data/files/com.md.MemoryPrime/AudioMemo/<abs(int(stem))%100:02d>/<filename>`). Set `"useTtsForQuestion": false` and/or `"useTtsForAnswer": false` for music clips, sound effects, pronunciation contrasts, or unrecoverable audio. Never leave raw `ALL_CAPS_UNDERSCORE` identifiers or swallowed code symbols in TTS text (spell out e.g. `"string pipe number."`, `"as View, question mark."`).
 
-3. **Transcribe Newly Recorded Notes & Voice Feedback Memos (`mlx-whisper large-v3-turbo`)**
+3. **Transcribe & Push Any Voice Feedback Memos (`mlx-whisper large-v3-turbo`)**
    ```bash
-   .venv/bin/python3 scripts/mac_transcriber.py transcribe --engine mlx --limit 50 --output ~/MemoryPrimePrivate/reviews/fresh_transcripts.json
-   .venv/bin/python3 scripts/mac_transcriber.py transcribe-feedback --engine mlx --output ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
+   /Users/jacobrochester/StudioProjects/MemoryPrime5/.venv/bin/python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mac_transcriber.py transcribe-feedback --engine mlx --output ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
    ```
-   - `transcribe-feedback` transcribes any voice feedback `.m4a` clips recorded via **Mark → Voice note** (stored in `notes.ai_feedback_audio`, synced automatically by `sync-backup`), caches transcripts locally, and writes `aiFeedbackAudioTranscript` updates to `feedback_audio_push.json`. If `feedback_audio_push.json` was written, push it right away so voice-memo transcripts appear in AI Notes on the phone:
+   - `transcribe-feedback` transcribes any voice feedback `.m4a` clips recorded via **Mark → Voice note** (stored in `notes.ai_feedback_audio`, synced automatically by `sync-backup`), caches transcripts locally, and writes `aiFeedbackAudioTranscript` updates to `feedback_audio_push.json`. If `feedback_audio_push.json` was written/updated, push it right away so voice-memo transcripts appear in AI Notes on the phone:
      ```bash
-     .venv/bin/python3 scripts/mac_transcriber.py push --physical-only --json ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
+     python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mac_transcriber.py push --physical-only --json ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
      ```
 
-4. **Export, Review, Auto-Apply (Normalized Text + TTS + Subtle Hints), and Push Newest Unreviewed Notes**
-   - Export newest unreviewed notes in 25-note chunks:
+4. **Pipelined 500-Note Queue Export, `mlx-whisper` Transcription & Parallel `run_workflow` Review (5 Waves × 100 Notes)**
+   - Export up to **500** unreviewed notes in **active review-queue order** (`--order queue` puts brand-new `grade < 2` acquisition cards first, followed by overdue cards in practice order across active decks) into 100-note wave files:
      ```bash
-     python3 scripts/mp_review.py export --limit 50 --chunk-size 25 --batch-id nightly_<YYYYMMDD> [--transcripts-json ~/MemoryPrimePrivate/reviews/fresh_transcripts.json]
+     python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mp_review.py export \
+       --order queue --limit 500 --chunk-size 100 --allow-untranscribed \
+       --batch-id nightly_<YYYYMMDD>_ids
      ```
-   - For each `chunk_XXX.json`, write `reviewed_chunk_XXX.json` in the same batch directory as a JSON array with exact keys (plus optional `"useTtsForQuestion": false`, `"useTtsForAnswer": false`, `"suggestRetire": true` + `"retireReason"`, and `"proposedSplits"` whenever a note should be split — e.g., separating acronym recall from `"What does <ACRONYM> stand for?"`, or splitting a multi-item list):
-     ```json
-     [
-       {
-         "id": 12345,
-         "isDubious": true,
-         "dubiousReason": "Answer gave full expansion + acronym; narrowed to the acronym and proposed a separate expansion card.",
-         "suggestedQuestion": "...",
-         "suggestedAnswer": "...",
-         "hint": "Subtle 4-12 word retrieval nudge with zero answer-word leaks.",
-         "proposedSplits": [
-           {
-             "question": "What does <ACRONYM> stand for?",
-             "answer": "<Full expansion>",
-             "hint": "Optional subtle hint for the split card.",
-             "reason": "Separate acronym expansion from acronym recall."
-           }
-         ]
-       }
-     ]
-     ```
-     - If a card is already crisp, atomic, and accurate: set `"isDubious": false`, `"dubiousReason": ""`, copy the clean transcripts into `"suggestedQuestion"` / `"suggestedAnswer"`, and still populate a subtle `"hint"`.
-   - **Pre-merge audit check:** Before merging, validate all `reviewed_chunk_*.json` files with Python to verify: valid JSON, exact matching IDs in order, zero answer-word/stem leaks into `"hint"`, exact NATO first-letter correspondence, zero raw `ALL_CAPS_UNDERSCORE` identifiers, and `"useTtsForQuestion": false` on any music/non-speech clips.
-   - Merge with `--tts-all` (normalizes TTS + subtle hints across all reviewed notes while honoring explicit `useTtsForQuestion/Answer: false` overrides, preserving original `.m4a` files and transcripts, collecting `proposedSplits` / `retireCandidates`, and never overwriting manually locked notes unless re-marked):
+     - If 0 notes are exported, skip directly to Step 5.
+   - Let `num_waves` be the number of `chunk_00W.json` files produced under `~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>_ids/` (typically 5 for 500 notes).
+   - **Start Wave 1 `mlx-whisper` transcription** (local Apple Silicon, 0 LLM quota):
      ```bash
-     python3 scripts/mp_review.py merge --batch-id nightly_<YYYYMMDD> --tts-all [--include-transcripts ~/MemoryPrimePrivate/reviews/fresh_transcripts.json]
+     /Users/jacobrochester/StudioProjects/MemoryPrime5/.venv/bin/python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mac_transcriber.py transcribe \
+       --engine mlx \
+       --ids-file ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>_ids/chunk_001.json \
+       --output ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>_mlx_w1.json
      ```
-   - Push to the plugged-in physical phone:
-     ```bash
-     python3 scripts/mac_transcriber.py push --physical-only --json ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>/push_payload.json
-     ```
+   - **Pipeline waves `w = 1..num_waves`:** As soon as Wave `w`'s `mlx-whisper` transcription completes:
+     1. Overlay fresh transcripts and split Wave `w` into 25-note review chunks (also updating `nightly_<YYYYMMDD>_mlx_all.json` and `manifest.json`):
+        ```bash
+        python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mp_review.py prepare-wave --batch-id nightly_<YYYYMMDD> --wave <w>
+        ```
+     2. If `w < num_waves`, immediately launch Wave `w+1` `mlx-whisper` transcription in the background (`chunk_{w+1:03d}.json` → `nightly_<YYYYMMDD>_mlx_w{w+1}.json`).
+     3. Simultaneously launch Wave `w`'s parallel 4-agent review workflow via `run_workflow`:
+        - `ScriptPath`: `/Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/review_wave_workflow.py`
+        - `Args`: `{"batch_id": "nightly_<YYYYMMDD>", "batch_dir": "/Users/jacobrochester/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>", "wave": <w>, "chunk_nums": <chunkNums from prepare-wave>}`
+     - Wait reactively for background tasks/workflows to finish (never poll in a loop). Each worker agent reads `docs/note_rules.md` + `~/MemoryPrimePrivate/personal_note_rules.md`, fact-checks with `search_web`, inspects garbled/music `.m4a` clips via `read_file` (or sibling notes via `mp_review.py neighbors`), writes `reviewed_chunk_XXX.json` with required `"hint"` cues, and validates its chunk with `mp_review.py audit --batch-id nightly_<YYYYMMDD> --chunk <N>` before finishing.
+   - **Full-batch audit, merge (`--tts-all`), and push:**
+     1. Once all wave workflows finish, run the full batch audit:
+        ```bash
+        python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mp_review.py audit --batch-id nightly_<YYYYMMDD>
+        ```
+        Fix any reported error in the corresponding `reviewed_chunk_XXX.json` and re-run until `AUDIT PASS`.
+     2. Merge with `--tts-all` (normalizes TTS + subtle hints across all reviewed notes while honoring explicit `useTtsForQuestion/Answer: false` overrides, preserving original `.m4a` files and transcripts, collecting `proposedSplits` / `retireCandidates`, and never overwriting manually locked notes unless re-marked):
+        ```bash
+        python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mp_review.py merge \
+          --batch-id nightly_<YYYYMMDD> --tts-all \
+          --include-transcripts ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>_mlx_all.json \
+          --no-default-output
+        ```
+     3. Push to the plugged-in physical phone:
+        ```bash
+        python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mac_transcriber.py push \
+          --physical-only --json ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>/push_payload.json
+        ```
 
 5. **Harvest Marked Notes & Feedback → Update Cumulative Report**
    - Harvest any notes the user marked via option 5 (`Mark`) during practice, plus any edits, dismissals, or `"Why?"` feedback:

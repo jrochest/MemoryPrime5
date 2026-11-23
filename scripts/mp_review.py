@@ -4,11 +4,13 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 
 APP_PACKAGE = "com.jrochest.mp.debug"
@@ -1448,6 +1450,382 @@ def cmd_approve_splits(args):
     print(f"Wrote {len(payload)} createNew TTS split card(s) to: {out_path}")
 
 
+AUDIT_STOPWORDS = {
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "by", "for",
+    "with", "from", "as", "is", "are", "was", "were", "be", "been", "being", "it",
+    "its", "that", "this", "these", "those", "into", "over", "under", "up",
+    "down", "out", "off", "not", "no", "yes", "do", "does", "did", "has", "have",
+    "had", "can", "could", "will", "would", "should", "may", "might", "if", "then",
+    "than", "so", "one", "two", "three", "four", "five", "all", "any", "each",
+    "more", "most", "less", "very", "just", "only", "about", "after", "before",
+    "between", "during", "through", "without", "within", "your", "you", "their",
+    "they", "them", "he", "she", "his", "her", "we", "our", "vs", "per", "etc",
+    "via", "both", "same", "other", "new", "old", "first", "second", "third",
+    "when", "where", "what", "which", "who", "how", "why", "also", "like", "instead",
+    "used", "use", "using", "make", "makes", "made", "take", "takes", "get", "gets",
+}
+
+NATO_LETTERS = {
+    "alpha": "a", "alfa": "a", "bravo": "b", "charlie": "c", "delta": "d",
+    "echo": "e", "foxtrot": "f", "golf": "g", "hotel": "h", "india": "i",
+    "juliet": "j", "juliett": "j", "kilo": "k", "lima": "l", "mike": "m",
+    "november": "n", "oscar": "o", "papa": "p", "quebec": "q", "romeo": "r",
+    "sierra": "s", "tango": "t", "uniform": "u", "victor": "v", "whiskey": "w",
+    "xray": "x", "x-ray": "x", "yankee": "y", "zulu": "z",
+}
+
+
+def _audit_tokenize(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def _audit_stem(word: str) -> str:
+    for suf in (
+        "ingly", "edly", "ness", "ment", "tion", "sion", "ing", "ies", "ied",
+        "ers", "est", "ed", "es", "s", "ly",
+    ):
+        if len(word) > len(suf) + 3 and word.endswith(suf):
+            return word[: -len(suf)]
+    return word
+
+
+def prepare_wave_chunks(
+    batch_id: str,
+    wave: int,
+    chunk_size: int = 25,
+    wave_size: int = 100,
+    reviews_dir: str | None = None,
+) -> dict:
+    """
+    Overlays <batch_id>_mlx_w<wave>.json onto <batch_id>_ids/chunk_<wave:03d>.json,
+    writes 25-note review chunks under <batch_id>/, updates <batch_id>_mlx_all.json
+    and manifest.json, and returns summary metadata.
+    """
+    rdir = reviews_dir or REVIEWS_DIR
+    ids_dir = os.path.join(rdir, f"{batch_id}_ids")
+    out_dir = os.path.join(rdir, batch_id)
+    all_mlx_path = os.path.join(rdir, f"{batch_id}_mlx_all.json")
+
+    ids_chunk_path = os.path.join(ids_dir, f"chunk_{wave:03d}.json")
+    if not os.path.exists(ids_chunk_path):
+        raise FileNotFoundError(f"Wave IDs chunk not found: {ids_chunk_path}")
+
+    with open(ids_chunk_path, "r") as f:
+        notes = json.load(f)
+
+    mlx_path = os.path.join(rdir, f"{batch_id}_mlx_w{wave}.json")
+    mlx_by_id: dict[int, dict] = {}
+    if os.path.exists(mlx_path):
+        with open(mlx_path, "r") as f:
+            for entry in json.load(f):
+                mlx_by_id[int(entry["id"])] = entry
+
+    os.makedirs(out_dir, exist_ok=True)
+    updated_notes = []
+    for n in notes:
+        nid = int(n["id"])
+        over = mlx_by_id.get(nid, {})
+        item = dict(n)
+        if over.get("questionTranscript"):
+            item["questionTranscript"] = str(over["questionTranscript"]).strip()
+        if over.get("answerTranscript"):
+            item["answerTranscript"] = str(over["answerTranscript"]).strip()
+        if over.get("questionTranscriptModel"):
+            item["questionTranscriptModel"] = over["questionTranscriptModel"]
+        if over.get("answerTranscriptModel"):
+            item["answerTranscriptModel"] = over["answerTranscriptModel"]
+        updated_notes.append(item)
+
+    chunks_per_wave = max(1, (wave_size + chunk_size - 1) // chunk_size)
+    start_chunk = (wave - 1) * chunks_per_wave + 1
+    chunk_nums: list[int] = []
+    chunk_names: list[str] = []
+    for offset in range(chunks_per_wave):
+        sub = updated_notes[offset * chunk_size : (offset + 1) * chunk_size]
+        if not sub:
+            continue
+        cnum = start_chunk + offset
+        cname = f"chunk_{cnum:03d}.json"
+        with open(os.path.join(out_dir, cname), "w") as f:
+            json.dump(sub, f, indent=2)
+        chunk_nums.append(cnum)
+        chunk_names.append(cname)
+
+    combined: dict[int, dict] = {}
+    for p in sorted(glob.glob(os.path.join(rdir, f"{batch_id}_mlx_w*.json"))):
+        with open(p, "r") as f:
+            for entry in json.load(f):
+                combined[int(entry["id"])] = entry
+    if combined:
+        with open(all_mlx_path, "w") as f:
+            json.dump(list(combined.values()), f, indent=2)
+
+    all_chunks = sorted(
+        fname for fname in os.listdir(out_dir) if fname.startswith("chunk_") and fname.endswith(".json")
+    )
+    total_exported = 0
+    for c in all_chunks:
+        with open(os.path.join(out_dir, c), "r") as cf:
+            total_exported += len(json.load(cf))
+    manifest = {
+        "batchId": batch_id,
+        "createdAt": int(time.time() * 1000),
+        "totalExported": total_exported,
+        "chunkSize": chunk_size,
+        "chunks": all_chunks,
+        "transcriptsJson": all_mlx_path if combined else None,
+    }
+    with open(os.path.join(out_dir, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=2)
+
+    return {
+        "batchId": batch_id,
+        "wave": wave,
+        "notes": len(updated_notes),
+        "chunkNums": chunk_nums,
+        "chunkNames": chunk_names,
+        "combinedTranscripts": len(combined),
+        "batchDir": out_dir,
+        "allMlxPath": all_mlx_path,
+    }
+
+
+def cmd_prepare_wave(args):
+    res = prepare_wave_chunks(
+        batch_id=args.batch_id,
+        wave=args.wave,
+        chunk_size=args.chunk_size,
+        wave_size=args.wave_size,
+    )
+    print(
+        f"[{res['batchId']}] Wave {res['wave']} prepared: {res['notes']} notes -> "
+        f"{', '.join(res['chunkNames'])} (chunkNums={res['chunkNums']}, "
+        f"combined_mlx={res['combinedTranscripts']})"
+    )
+
+
+def audit_reviewed_batch(
+    batch_dir: str,
+    chunk_num: int | None = None,
+) -> dict:
+    """
+    Validates reviewed_chunk_*.json against chunk_*.json for schema, exact ID ordering,
+    zero hint answer-word/stem leaks, NATO first-letter alignment, TTS symbol hygiene,
+    and missed music clips.
+    """
+    if chunk_num is not None:
+        chunk_nums = [int(chunk_num)]
+    else:
+        chunk_nums = sorted(
+            int(m.group(1))
+            for fname in os.listdir(batch_dir)
+            if (m := re.fullmatch(r"chunk_(\d+)\.json", fname))
+        )
+    if not chunk_nums:
+        raise FileNotFoundError(f"No chunk_*.json files found in {batch_dir}")
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    stats: Counter = Counter()
+    all_ids: list[int] = []
+
+    for c in chunk_nums:
+        in_path = os.path.join(batch_dir, f"chunk_{c:03d}.json")
+        out_path = os.path.join(batch_dir, f"reviewed_chunk_{c:03d}.json")
+        if not os.path.exists(in_path):
+            errors.append(f"Chunk {c:03d}: missing input {in_path}")
+            continue
+        if not os.path.exists(out_path):
+            errors.append(f"Chunk {c:03d}: missing output {out_path}")
+            continue
+
+        with open(in_path, "r") as f:
+            inp = json.load(f)
+        try:
+            with open(out_path, "r") as f:
+                out = json.load(f)
+        except Exception as e:
+            errors.append(f"Chunk {c:03d}: invalid JSON ({e})")
+            continue
+
+        if not isinstance(out, list):
+            errors.append(f"Chunk {c:03d}: root JSON is not a list")
+            continue
+
+        in_ids = [int(n["id"]) for n in inp]
+        out_ids = [int(n["id"]) for n in out if isinstance(n, dict) and "id" in n]
+        if in_ids != out_ids:
+            errors.append(f"Chunk {c:03d}: ID order/count mismatch (expected {len(in_ids)}, got {len(out_ids)})")
+
+        in_by_id = {int(n["id"]): n for n in inp}
+
+        for item in out:
+            if not isinstance(item, dict):
+                errors.append(f"Chunk {c:03d}: non-object item")
+                continue
+            nid = item.get("id")
+            if nid is not None:
+                all_ids.append(int(nid))
+            for req in ("id", "isDubious", "dubiousReason", "suggestedQuestion", "suggestedAnswer", "hint"):
+                if req not in item:
+                    errors.append(f"Chunk {c:03d} #{nid}: missing key '{req}'")
+
+            sq = str(item.get("suggestedQuestion") or "").strip()
+            sa = str(item.get("suggestedAnswer") or "").strip()
+            hint = str(item.get("hint") or "").strip()
+            dub = bool(item.get("isDubious"))
+            dreason = str(item.get("dubiousReason") or "").strip()
+
+            if not sq or not sa:
+                errors.append(f"Chunk {c:03d} #{nid}: empty suggestedQuestion or suggestedAnswer")
+            if dub and not dreason:
+                errors.append(f"Chunk {c:03d} #{nid}: isDubious=true with empty dubiousReason")
+
+            stats["total"] += 1
+            if dub:
+                stats["isDubious"] += 1
+                if "fact-check" in dreason.lower() or "fact check" in dreason.lower():
+                    stats["factChecks"] += 1
+            if hint:
+                stats["hintsPopulated"] += 1
+            else:
+                stats["hintsBlank"] += 1
+            if item.get("suggestRetire"):
+                stats["retireCandidates"] += 1
+
+            use_q = item.get("useTtsForQuestion", True)
+            use_a = item.get("useTtsForAnswer", True)
+            if use_q is False or use_a is False:
+                stats["audioKept"] += 1
+
+            # Raw ALL_CAPS_UNDERSCORE check
+            for fn, txt in (("Q", sq), ("A", sa), ("H", hint)):
+                m = re.findall(r"\b[A-Z]{2,}_[A-Z0-9_]+\b", txt)
+                if m:
+                    errors.append(f"Chunk {c:03d} #{nid} ({fn}): raw ALL_CAPS_UNDERSCORE identifier {m}")
+
+            if len(sq.split()) > 32:
+                warnings.append(f"Chunk {c:03d} #{nid}: long question ({len(sq.split())} words)")
+
+            src = in_by_id.get(int(nid)) if nid is not None else None
+            orig_q = str((src or {}).get("questionTranscript") or "")
+            if any(tok in orig_q for tok in ("♪", "[Music]", "(Music)")) and use_q is not False:
+                errors.append(f"Chunk {c:03d} #{nid}: possible music clip missing useTtsForQuestion=false")
+
+            # Subtle hint checks (length & zero answer-word/stem leak)
+            if hint:
+                h_words = _audit_tokenize(hint)
+                if len(h_words) > 15:
+                    errors.append(f"Chunk {c:03d} #{nid}: hint too long ({len(h_words)} words > 15)")
+                a_tokens = [w for w in _audit_tokenize(sa) if len(w) >= 3 and w not in AUDIT_STOPWORDS]
+                h_tokens = [w for w in h_words if len(w) >= 3 and w not in AUDIT_STOPWORDS]
+                a_stems = {_audit_stem(w): w for w in a_tokens}
+                leaked = []
+                for hw in h_tokens:
+                    if hw in a_tokens:
+                        leaked.append(f"exact:{hw}")
+                    else:
+                        hs = _audit_stem(hw)
+                        if len(hs) >= 4 and hs in a_stems and a_stems[hs] != hw:
+                            leaked.append(f"stem:{hw}~{a_stems[hs]}")
+                if leaked:
+                    errors.append(f"Chunk {c:03d} #{nid}: hint leaks answer word(s) {leaked}")
+
+            # Split cards check
+            for sp in item.get("proposedSplits") or []:
+                stats["totalSplits"] += 1
+                sp_h = str(sp.get("hint") or "").strip()
+                sp_a = str(sp.get("answer") or "").strip()
+                if sp_h and sp_a:
+                    a_toks = [w for w in _audit_tokenize(sp_a) if len(w) >= 4 and w not in AUDIT_STOPWORDS]
+                    h_toks = set(_audit_tokenize(sp_h))
+                    ov = [w for w in a_toks if w in h_toks]
+                    if ov:
+                        errors.append(f"Chunk {c:03d} #{nid}: split hint leaks answer word(s) {ov}")
+
+            # NATO first-letter check
+            for m in re.finditer(r"\(Hint:\s*([^)]+)\)", sq, re.IGNORECASE):
+                cue = m.group(1)
+                nato = [NATO_LETTERS[w] for w in re.findall(r"[A-Za-z-]+", cue.lower()) if w in NATO_LETTERS]
+                if nato:
+                    ans_words = re.findall(r"[A-Za-z0-9]+", sa.lower())
+                    ans_no_art = ans_words[1:] if ans_words and ans_words[0] in ("a", "an", "the") else ans_words
+                    fl = nato[0]
+                    ok = (
+                        (ans_words and ans_words[0].startswith(fl))
+                        or (ans_no_art and ans_no_art[0].startswith(fl))
+                        or any(w.startswith(fl) for w in ans_words)
+                    )
+                    if not ok:
+                        errors.append(f"Chunk {c:03d} #{nid}: NATO cue '{cue}' does not match answer '{sa}'")
+
+    if len(all_ids) != len(set(all_ids)):
+        errors.append(f"Duplicate note IDs across audited chunks ({len(all_ids)} total, {len(set(all_ids))} unique)")
+
+    return {
+        "chunksAudited": len(chunk_nums),
+        "total": stats["total"],
+        "uniqueIds": len(set(all_ids)),
+        "stats": dict(stats),
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def cmd_audit(args):
+    batch_dir = os.path.join(REVIEWS_DIR, args.batch_id)
+    res = audit_reviewed_batch(batch_dir=batch_dir, chunk_num=args.chunk)
+    print(
+        f"AUDIT {'PASS' if not res['errors'] else 'FAIL'} "
+        f"batch={args.batch_id} chunks={res['chunksAudited']} total={res['total']} "
+        f"stats={res['stats']} errors={len(res['errors'])} warnings={len(res['warnings'])}"
+    )
+    for w in res["warnings"][:20]:
+        print("  WARN:", w)
+    for e in res["errors"][:50]:
+        print("  ERR:", e)
+    if res["errors"]:
+        sys.exit(1)
+
+
+def cmd_neighbors(args):
+    db_path = os.path.expanduser(args.db) if args.db else LOCAL_DB
+    conn = open_db_readonly(db_path)
+    try:
+        target = conn.execute(
+            "SELECT _id, category, question, answer, question_transcript, answer_transcript, "
+            "ai_suggested_question, ai_suggested_answer FROM notes WHERE _id = ?",
+            (args.id,),
+        ).fetchone()
+        if not target:
+            raise ValueError(f"Note ID {args.id} not found in {db_path}")
+        cat = target["category"]
+        w = max(1, min(int(args.window), 25))
+        rows = conn.execute(
+            "SELECT _id, question, answer, question_transcript, answer_transcript, "
+            "ai_suggested_question, ai_suggested_answer, lapses "
+            "FROM notes WHERE category = ? AND _id BETWEEN ? AND ? ORDER BY _id ASC",
+            (cat, args.id - w, args.id + w),
+        ).fetchall()
+        out = [
+            {
+                "id": int(r["_id"]),
+                "isTarget": int(r["_id"]) == int(args.id),
+                "questionAudio": r["question"],
+                "answerAudio": r["answer"],
+                "questionTranscript": r["question_transcript"],
+                "answerTranscript": r["answer_transcript"],
+                "aiSuggestedQuestion": r["ai_suggested_question"],
+                "aiSuggestedAnswer": r["ai_suggested_answer"],
+                "lapses": int(r["lapses"] or 0),
+            }
+            for r in rows
+        ]
+        print(json.dumps(out, indent=2))
+    finally:
+        conn.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Memory Prime AI Review Export, Merge & Cumulative Report CLI")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
@@ -1552,6 +1930,33 @@ def main():
 
     st = subparsers.add_parser("status", help="Show DB and Antigravity review coverage")
     st.set_defaults(func=cmd_status)
+
+    pw = subparsers.add_parser(
+        "prepare-wave",
+        help="Overlay a wave's mlx-whisper JSON onto <batch>_ids/chunk_WWW.json and split into 25-note review chunks",
+    )
+    pw.add_argument("--batch-id", required=True, help="Target review batch ID (without _ids suffix)")
+    pw.add_argument("--wave", type=int, required=True, help="1-based wave index (e.g. 1..5)")
+    pw.add_argument("--chunk-size", type=int, default=25, help="Notes per review chunk (default: 25)")
+    pw.add_argument("--wave-size", type=int, default=100, help="Notes per wave IDs chunk (default: 100)")
+    pw.set_defaults(func=cmd_prepare_wave)
+
+    aud = subparsers.add_parser(
+        "audit",
+        help="Validate reviewed_chunk_*.json files for schema, ID order, zero hint leaks, NATO cues, and TTS hygiene",
+    )
+    aud.add_argument("--batch-id", required=True, help="Batch folder name under reviews/")
+    aud.add_argument("--chunk", type=int, default=None, help="Optional single chunk number to audit")
+    aud.set_defaults(func=cmd_audit)
+
+    nb = subparsers.add_parser(
+        "neighbors",
+        help="Read-only lookup of nearby note IDs in the same deck to decode garbled recordings",
+    )
+    nb.add_argument("--id", type=int, required=True, help="Target note ID")
+    nb.add_argument("--window", type=int, default=5, help="Number of IDs before/after target (default: 5)")
+    nb.add_argument("--db", default=None, help="Optional SQLite DB path (defaults to local synced DB)")
+    nb.set_defaults(func=cmd_neighbors)
 
     args = parser.parse_args()
     try:

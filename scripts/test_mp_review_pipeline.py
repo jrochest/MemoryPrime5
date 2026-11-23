@@ -1,0 +1,142 @@
+import json
+import os
+import tempfile
+import unittest
+
+import mp_review
+
+
+class MpReviewPipelineTest(unittest.TestCase):
+    def test_prepare_wave_chunks_overlays_mlx_and_splits_into_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ids_dir = os.path.join(tmp, "nightly_test_ids")
+            os.makedirs(ids_dir, exist_ok=True)
+
+            wave1_notes = [
+                {
+                    "id": 100 + i,
+                    "questionTranscript": f"Old Q {i}",
+                    "answerTranscript": f"Old A {i}",
+                }
+                for i in range(60)
+            ]
+            with open(os.path.join(ids_dir, "chunk_001.json"), "w") as f:
+                json.dump(wave1_notes, f)
+
+            mlx_w1 = [
+                {
+                    "id": 100 + i,
+                    "questionTranscript": f"Fresh Q {i}",
+                    "answerTranscript": f"Fresh A {i}",
+                    "questionTranscriptModel": "mlx-whisper-large-v3-turbo-mac",
+                    "answerTranscriptModel": "mlx-whisper-large-v3-turbo-mac",
+                }
+                for i in range(60)
+            ]
+            with open(os.path.join(tmp, "nightly_test_mlx_w1.json"), "w") as f:
+                json.dump(mlx_w1, f)
+
+            res = mp_review.prepare_wave_chunks(
+                batch_id="nightly_test",
+                wave=1,
+                chunk_size=25,
+                wave_size=100,
+                reviews_dir=tmp,
+            )
+            self.assertEqual(res["notes"], 60)
+            self.assertEqual(res["chunkNums"], [1, 2, 3])
+            self.assertEqual(res["combinedTranscripts"], 60)
+
+            with open(os.path.join(tmp, "nightly_test", "chunk_001.json"), "r") as f:
+                chunk1 = json.load(f)
+            with open(os.path.join(tmp, "nightly_test", "chunk_003.json"), "r") as f:
+                chunk3 = json.load(f)
+            self.assertEqual(len(chunk1), 25)
+            self.assertEqual(len(chunk3), 10)
+            self.assertEqual(chunk1[0]["questionTranscript"], "Fresh Q 0")
+            self.assertEqual(chunk3[-1]["answerTranscript"], "Fresh A 59")
+
+    def test_audit_passes_clean_chunk_and_catches_violations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_notes = [
+                {"id": 1, "questionTranscript": "What protocol secures web traffic?"},
+                {"id": 2, "questionTranscript": "♪"},
+                {"id": 3, "questionTranscript": "Android constant"},
+            ]
+            with open(os.path.join(tmp, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+
+            clean_out = [
+                {
+                    "id": 1,
+                    "isDubious": True,
+                    "dubiousReason": "Tightened wording.",
+                    "suggestedQuestion": "In web security, what cryptographic protocol encrypts HTTP? (Hint: Tango acronym)",
+                    "suggestedAnswer": "TLS.",
+                    "hint": "Successor to SSL operating at the transport layer.",
+                },
+                {
+                    "id": 2,
+                    "isDubious": True,
+                    "dubiousReason": "Question clip is a music snippet.",
+                    "suggestedQuestion": "Identify this song snippet.",
+                    "suggestedAnswer": "Example Song.",
+                    "hint": "Classic 1980s synth-pop opening riff.",
+                    "useTtsForQuestion": False,
+                },
+                {
+                    "id": 3,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "In Kotlin, what keyword declares an immutable reference?",
+                    "suggestedAnswer": "Val.",
+                    "hint": "Short for value, contrasted with mutable var.",
+                },
+            ]
+            with open(os.path.join(tmp, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(clean_out, f)
+
+            ok = mp_review.audit_reviewed_batch(tmp, chunk_num=1)
+            self.assertEqual(ok["errors"], [])
+            self.assertEqual(ok["stats"]["hintsPopulated"], 3)
+            self.assertEqual(ok["stats"]["audioKept"], 1)
+
+            bad_out = [
+                {
+                    "id": 1,
+                    "isDubious": True,
+                    "dubiousReason": "Test bad cases",
+                    "suggestedQuestion": "In web security, what protocol encrypts HTTP? (Hint: Bravo)",
+                    "suggestedAnswer": "Transport encryption.",
+                    "hint": "Uses encrypted transport channels.",  # leaks transport + stem encrypt
+                },
+                {
+                    "id": 2,
+                    "isDubious": True,
+                    "dubiousReason": "Missed music flag",
+                    "suggestedQuestion": "Song?",
+                    "suggestedAnswer": "Track.",
+                    "hint": "Opening guitar riff.",
+                },
+                {
+                    "id": 3,
+                    "isDubious": True,
+                    "dubiousReason": "Raw constant",
+                    "suggestedQuestion": "What does AUDIOFOCUS_LOSS mean?",
+                    "suggestedAnswer": "Permanent focus drop.",
+                    "hint": "Losing playback priority cleanly.",
+                },
+            ]
+            with open(os.path.join(tmp, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(bad_out, f)
+
+            bad = mp_review.audit_reviewed_batch(tmp, chunk_num=1)
+            errs = "\n".join(bad["errors"])
+            self.assertIn("hint leaks answer", errs)
+            self.assertIn("NATO cue", errs)
+            self.assertIn("music clip missing useTtsForQuestion=false", errs)
+            self.assertIn("ALL_CAPS_UNDERSCORE", errs)
+
+
+if __name__ == "__main__":
+    unittest.main()
