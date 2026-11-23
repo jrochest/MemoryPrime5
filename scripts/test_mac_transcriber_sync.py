@@ -1,0 +1,85 @@
+import os
+import sqlite3
+import tempfile
+import unittest
+
+import mac_transcriber
+
+
+def _create_db(path: str, notes: list[tuple[int, int, int, int, int]], reps_count: int):
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE notes ("
+        "_id INTEGER PRIMARY KEY, acq_reps INTEGER, ret_reps INTEGER, lapses INTEGER, last_rep INTEGER)"
+    )
+    conn.execute("CREATE TABLE reps (_id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER)")
+    conn.executemany(
+        "INSERT INTO notes (_id, acq_reps, ret_reps, lapses, last_rep) VALUES (?, ?, ?, ?, ?)",
+        notes,
+    )
+    conn.executemany("INSERT INTO reps (note_id) VALUES (?)", [(1,) for _ in range(reps_count)])
+    conn.commit()
+    conn.close()
+
+
+class MonotonicHistoryInvariantTest(unittest.TestCase):
+    def test_monotonic_progress_passes_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, "ref.db")
+            new = os.path.join(tmp, "new.db")
+            _create_db(ref, [(1, 2, 5, 1, 100), (2, 1, 3, 0, 95)], reps_count=10)
+            _create_db(new, [(1, 2, 6, 1, 101), (2, 1, 3, 0, 95), (3, 1, 0, 0, 101)], reps_count=12)
+
+            report = mac_transcriber.verify_monotonic_history(new, ref)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["warnings"], [])
+            self.assertEqual(report["reps_delta"], 2)
+            self.assertEqual(report["regressed_ids"], [])
+
+    def test_single_undo_warns_without_failing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, "ref.db")
+            new = os.path.join(tmp, "new.db")
+            _create_db(ref, [(1, 2, 5, 1, 100), (2, 1, 3, 0, 95)], reps_count=10)
+            _create_db(new, [(1, 2, 4, 1, 99), (2, 1, 3, 0, 95)], reps_count=10)
+
+            report = mac_transcriber.verify_monotonic_history(new, ref)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["regressed_ids"], [1])
+            self.assertEqual(len(report["warnings"]), 1)
+
+    def test_reps_table_shrink_triggers_hard_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, "ref.db")
+            new = os.path.join(tmp, "new.db")
+            _create_db(ref, [(1, 2, 5, 1, 100)], reps_count=50)
+            _create_db(new, [(1, 2, 5, 1, 100)], reps_count=49)
+
+            report = mac_transcriber.verify_monotonic_history(new, ref)
+            self.assertTrue(any("reps table shrank" in e for e in report["errors"]))
+
+    def test_bulk_note_regression_triggers_hard_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, "ref.db")
+            new = os.path.join(tmp, "new.db")
+            _create_db(ref, [(1, 2, 5, 1, 100), (2, 2, 5, 1, 100), (3, 2, 5, 1, 100)], reps_count=50)
+            _create_db(new, [(1, 2, 4, 1, 99), (2, 2, 4, 1, 99), (3, 2, 4, 1, 99)], reps_count=50)
+
+            report = mac_transcriber.verify_monotonic_history(new, ref)
+            self.assertTrue(any("surviving notes regressed" in e for e in report["errors"]))
+
+    def test_catastrophic_note_wipe_triggers_hard_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, "ref.db")
+            new = os.path.join(tmp, "new.db")
+            ref_notes = [(i, 1, 1, 0, 10) for i in range(1, 201)]
+            new_notes = ref_notes[:100]
+            _create_db(ref, ref_notes, reps_count=200)
+            _create_db(new, new_notes, reps_count=200)
+
+            report = mac_transcriber.verify_monotonic_history(new, ref)
+            self.assertTrue(any("notes table shrank sharply" in e for e in report["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

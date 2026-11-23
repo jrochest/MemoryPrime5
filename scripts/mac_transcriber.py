@@ -91,12 +91,126 @@ def audio_rel_path(file_name: str) -> str | None:
     return f"files/com.md.MemoryPrime/AudioMemo/{which_dir:02d}/{clean}"
 
 
-def sync_backup_from_device(adb_serial: str | None = None, keep_snapshots: int = 30) -> int:
+def _db_history_snapshot(db_path: str) -> dict:
+    """Reads lightweight review-history invariants from a SQLite Memory Prime DB."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        note_count, max_id, sum_reps = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(_id), 0), "
+            "COALESCE(SUM(COALESCE(acq_reps, 0) + COALESCE(ret_reps, 0)), 0) FROM notes"
+        ).fetchone()
+        reps_count = (
+            conn.execute("SELECT COUNT(*) FROM reps").fetchone()[0]
+            if "reps" in tables
+            else None
+        )
+        per_note = {
+            int(r[0]): (
+                int(r[1] or 0),
+                int(r[2] or 0),
+                int(r[3] or 0),
+                int(r[4] or 0),
+            )
+            for r in conn.execute(
+                "SELECT _id, acq_reps, ret_reps, lapses, last_rep FROM notes"
+            ).fetchall()
+        }
+        return {
+            "notes": int(note_count),
+            "max_id": int(max_id),
+            "sum_reps": int(sum_reps),
+            "reps": int(reps_count) if reps_count is not None else None,
+            "per_note": per_note,
+        }
+    finally:
+        conn.close()
+
+
+def verify_monotonic_history(new_db_path: str, ref_db_path: str) -> dict:
+    """
+    Compares a freshly pulled DB against a previous trusted snapshot to catch any
+    accidental review-history regression, DB rollback, or catastrophic wipe.
+
+    Returns a dict with counts, deltas, soft warnings, and hard errors.
+    """
+    ref = _db_history_snapshot(ref_db_path)
+    new = _db_history_snapshot(new_db_path)
+
+    regressed_ids = []
+    for nid, (r_acq, r_ret, r_lap, r_last) in ref["per_note"].items():
+        cur = new["per_note"].get(nid)
+        if cur is None:
+            continue
+        n_acq, n_ret, n_lap, n_last = cur
+        if n_acq < r_acq or n_ret < r_ret or n_lap < r_lap or n_last < r_last:
+            regressed_ids.append(nid)
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    reps_delta = None
+    if ref["reps"] is not None and new["reps"] is not None:
+        reps_delta = new["reps"] - ref["reps"]
+        if reps_delta < 0:
+            errors.append(
+                f"reps table shrank from {ref['reps']} to {new['reps']} ({reps_delta})"
+            )
+
+    if len(regressed_ids) > 2:
+        sample = ", ".join(str(x) for x in regressed_ids[:5])
+        errors.append(
+            f"{len(regressed_ids)} surviving notes regressed in acq_reps/ret_reps/lapses/last_rep "
+            f"(sample IDs: {sample})"
+        )
+    elif regressed_ids:
+        warnings.append(
+            f"{len(regressed_ids)} note(s) stepped back (likely Practice Undo; IDs: {regressed_ids})"
+        )
+
+    notes_drop = ref["notes"] - new["notes"]
+    max_normal_drop = max(50, int(ref["notes"] * 0.02))
+    if notes_drop > max_normal_drop:
+        errors.append(
+            f"notes table shrank sharply from {ref['notes']} to {new['notes']} (-{notes_drop})"
+        )
+    elif notes_drop > 0:
+        warnings.append(f"notes count decreased by {notes_drop} (manual deletions)")
+
+    return {
+        "ref_notes": ref["notes"],
+        "new_notes": new["notes"],
+        "ref_reps": ref["reps"],
+        "new_reps": new["reps"],
+        "reps_delta": reps_delta,
+        "sum_reps_delta": new["sum_reps"] - ref["sum_reps"],
+        "regressed_ids": regressed_ids,
+        "warnings": warnings,
+        "errors": errors,
+    }
+
+
+def _find_reference_backup_db() -> str | None:
+    if os.path.exists(LOCAL_DB) and os.path.getsize(LOCAL_DB) > 0:
+        return LOCAL_DB
+    snaps = sorted(glob.glob(os.path.join(BACKUPS_DIR, "pixel_memory_droid_*.db")))
+    return snaps[-1] if snaps else None
+
+
+def sync_backup_from_device(
+    adb_serial: str | None = None,
+    keep_snapshots: int = 30,
+    allow_history_drop: bool = False,
+) -> int:
     """
     Fast incremental nightly sync & local backup:
     1. Pulls memory_droid.db and verifies PRAGMA integrity_check.
-    2. Saves a dated snapshot in ~/MemoryPrimePrivate/backups/ (pruning older ones).
-    3. Pulls ONLY .m4a files referenced in the DB that are missing locally.
+    2. Verifies monotonic review-history invariants against the prior local DB/snapshot.
+    3. Saves a dated snapshot in ~/MemoryPrimePrivate/backups/ (pruning older ones).
+    4. Pulls ONLY .m4a files referenced in the DB that are missing locally.
     Returns 0 on success, 2 if no physical device is connected.
     """
     serial = resolve_device_serial(adb_serial, physical_only=(adb_serial is None))
@@ -124,6 +238,15 @@ def sync_backup_from_device(adb_serial: str | None = None, keep_snapshots: int =
         if integrity != "ok":
             raise RuntimeError(f"Pulled DB failed integrity_check: {integrity}")
         note_count, max_id = conn.execute("SELECT COUNT(*), COALESCE(MAX(_id), 0) FROM notes").fetchone()
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        reps_count = (
+            conn.execute("SELECT COUNT(*) FROM reps").fetchone()[0]
+            if "reps" in tables
+            else None
+        )
         cols = {r[1] for r in conn.execute("PRAGMA table_info(notes)").fetchall()}
         if "ai_feedback_audio" in cols:
             rows = conn.execute("SELECT question, answer, ai_feedback_audio FROM notes").fetchall()
@@ -131,6 +254,22 @@ def sync_backup_from_device(adb_serial: str | None = None, keep_snapshots: int =
             rows = [(q, a, None) for q, a in conn.execute("SELECT question, answer FROM notes").fetchall()]
     finally:
         conn.close()
+
+    history_report = None
+    ref_db = _find_reference_backup_db()
+    if ref_db:
+        history_report = verify_monotonic_history(tmp_db, ref_db)
+        for warn in history_report["warnings"]:
+            print(f"HISTORY_WARNING: {warn}", file=sys.stderr)
+        if history_report["errors"] and not allow_history_drop:
+            suspect_path = LOCAL_DB + ".suspect"
+            os.replace(tmp_db, suspect_path)
+            details = "; ".join(history_report["errors"])
+            raise RuntimeError(
+                f"HISTORY_REGRESSION_DETECTED compared to {ref_db}: {details}. "
+                f"Preserved existing local DB/backups and quarantined pulled DB at {suspect_path}. "
+                f"Pass --allow-history-drop only if you intentionally restored an older backup."
+            )
 
     os.replace(tmp_db, LOCAL_DB)
 
@@ -216,8 +355,17 @@ def sync_backup_from_device(adb_serial: str | None = None, keep_snapshots: int =
                 raise RuntimeError(f"local tar extract failed: {dst_err.decode('utf-8', errors='replace').strip()}")
             pulled_audio += len(batch)
 
+    reps_summary = ""
+    if reps_count is not None:
+        if history_report and history_report["reps_delta"] is not None:
+            delta = history_report["reps_delta"]
+            sign = "+" if delta >= 0 else ""
+            reps_summary = f" reps={reps_count}({sign}{delta}) regressed={len(history_report['regressed_ids'])}"
+        else:
+            reps_summary = f" reps={reps_count}"
+
     print(
-        f"SYNC_OK serial={serial} notes={note_count} max_id={max_id} "
+        f"SYNC_OK serial={serial} notes={note_count} max_id={max_id}{reps_summary} "
         f"pulled_audio={pulled_audio} missing_on_device={still_missing} snapshot={snapshot_path}"
     )
     return 0
@@ -770,6 +918,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=30,
         help="Daily DB snapshots to retain during sync-backup (default: 30)",
     )
+    parser.add_argument(
+        "--allow-history-drop",
+        action="store_true",
+        help="Allow sync-backup even if monotonic review-history invariants detect a drop",
+    )
     parser.add_argument("--gemma", action="store_true", help="Refine transcripts via LM Studio gemma-4-26b-moe")
     parser.add_argument(
         "--engine",
@@ -828,6 +981,7 @@ def main():
             rc = sync_backup_from_device(
                 adb_serial=args.adb_serial,
                 keep_snapshots=args.keep_snapshots,
+                allow_history_drop=args.allow_history_drop,
             )
             sys.exit(rc)
         elif cmd == "transcribe":
