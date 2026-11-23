@@ -137,6 +137,79 @@ class MpReviewPipelineTest(unittest.TestCase):
             self.assertIn("music clip missing useTtsForQuestion=false", errs)
             self.assertIn("ALL_CAPS_UNDERSCORE", errs)
 
+    def test_soundanalysis_high_confidence_music_enforced_by_audit_and_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_dir = os.path.join(tmp, "music_batch")
+            os.makedirs(batch_dir, exist_ok=True)
+            in_notes = [
+                {
+                    "id": 501,
+                    "questionTranscript": "garbled lyrics",
+                    "answerTranscript": "Song by Band.",
+                    "questionMusicDetected": True,
+                    "questionMusicConfidence": "high",
+                    "questionMusicSummary": "music=0.81, dom=1.00, speech=0.22",
+                }
+            ]
+            with open(os.path.join(batch_dir, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+
+            # Reviewer forgot useTtsForQuestion=false -> audit MUST fail
+            forgot_out = [
+                {
+                    "id": 501,
+                    "isDubious": True,
+                    "dubiousReason": "Cleaned title.",
+                    "suggestedQuestion": "Identify this song clip.",
+                    "suggestedAnswer": "Song by Band.",
+                    "hint": "Classic 1960s soul call-and-response anthem.",
+                }
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(forgot_out, f)
+
+            audit_fail = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            self.assertTrue(
+                any("SoundAnalysis detected high-confidence music" in e for e in audit_fail["errors"])
+            )
+
+            # Even if merge is called anyway, hard safety net forces useTtsForQuestion=False
+            old_reviews = mp_review.REVIEWS_DIR
+            old_reviewed_file = mp_review.REVIEWED_IDS_FILE
+            try:
+                mp_review.REVIEWS_DIR = tmp
+                mp_review.REVIEWED_IDS_FILE = os.path.join(tmp, "reviewed_ids.json")
+                ns = type(
+                    "Args",
+                    (),
+                    {
+                        "batch_id": "music_batch",
+                        "include_transcripts": None,
+                        "tts_all": True,
+                        "stage_pending": False,
+                        "clear_marked": False,
+                        "model": "test-model",
+                        "output": None,
+                        "no_default_output": True,
+                    },
+                )()
+                mp_review.cmd_merge(ns)
+                with open(os.path.join(batch_dir, "push_payload.json"), "r") as f:
+                    payload = json.load(f)
+                self.assertEqual(len(payload), 1)
+                self.assertFalse(payload[0]["useTtsForQuestion"])
+                self.assertTrue(payload[0]["useTtsForAnswer"])
+            finally:
+                mp_review.REVIEWS_DIR = old_reviews
+                mp_review.REVIEWED_IDS_FILE = old_reviewed_file
+
+            # When reviewer explicitly sets useTtsForQuestion=False -> audit PASSES
+            forgot_out[0]["useTtsForQuestion"] = False
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(forgot_out, f)
+            audit_ok = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            self.assertEqual(audit_ok["errors"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

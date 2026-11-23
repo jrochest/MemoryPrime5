@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import concurrent.futures
 import glob
 import hashlib
 import json
@@ -19,6 +20,9 @@ DEVICE_DB_REL_PATH = "files/com.md.MemoryPrime/memory_droid.db"
 REVIEW_START_EPOCH_MS = 1283598000000
 PRIVATE_DATA_DIR = os.path.expanduser(os.environ.get("MP_DATA_DIR", "~/MemoryPrimePrivate"))
 LOCAL_DB = os.path.join(PRIVATE_DATA_DIR, "device_data", "files", "com.md.MemoryPrime", "memory_droid.db")
+AUDIO_ROOT = os.path.join(PRIVATE_DATA_DIR, "device_data", "files", "com.md.MemoryPrime", "AudioMemo")
+MUSIC_DETECTOR_BIN = os.path.join(PRIVATE_DATA_DIR, "bin", "detect_music")
+MUSIC_DETECTOR_SWIFT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "detect_music.swift")
 REVIEWS_DIR = os.path.join(PRIVATE_DATA_DIR, "reviews")
 REVIEWED_IDS_FILE = os.path.join(REVIEWS_DIR, "reviewed_ids.json")
 FEEDBACK_STATE_FILE = os.path.join(REVIEWS_DIR, "feedback_state.json")
@@ -372,6 +376,11 @@ def cmd_export(args):
     batch_dir = os.path.join(REVIEWS_DIR, batch_id)
     os.makedirs(batch_dir, exist_ok=True)
 
+    if not batch_id.endswith("_ids"):
+        flagged_music = annotate_notes_with_music_detection(exported_notes)
+        if flagged_music:
+            print(f"SoundAnalysis flagged {flagged_music} clip(s) with music/singing metadata.")
+
     chunk_size = max(1, args.chunk_size)
     chunk_files = []
     for idx in range(0, len(exported_notes), chunk_size):
@@ -433,6 +442,7 @@ def cmd_merge(args):
     applied_count = 0
     pending_count = 0
     clean_count = 0
+    auto_music_protected = 0
 
     for rf in reviewed_files:
         with open(rf, "r") as f:
@@ -478,6 +488,31 @@ def cmd_merge(args):
             default_tts_a = (status == 2) and bool(suggested_a)
             use_tts_q = bool(item["useTtsForQuestion"]) if "useTtsForQuestion" in item else default_tts_q
             use_tts_a = bool(item["useTtsForAnswer"]) if "useTtsForAnswer" in item else default_tts_a
+
+            # Hard safety net: never silently overwrite high-confidence music clips with TTS
+            # unless the reviewer explicitly set notMusicConfirmed=true after audio verification.
+            if (
+                orig.get("questionMusicConfidence") == "high"
+                and use_tts_q
+                and not item.get("notMusicConfirmed")
+            ):
+                use_tts_q = False
+                auto_music_protected += 1
+                print(
+                    f"Warning: auto-preserved original Question audio for high-confidence music clip #{n_id}",
+                    file=sys.stderr,
+                )
+            if (
+                orig.get("answerMusicConfidence") == "high"
+                and use_tts_a
+                and not item.get("notMusicConfirmed")
+            ):
+                use_tts_a = False
+                auto_music_protected += 1
+                print(
+                    f"Warning: auto-preserved original Answer audio for high-confidence music clip #{n_id}",
+                    file=sys.stderr,
+                )
 
             entry = {
                 "id": n_id,
@@ -582,10 +617,12 @@ def cmd_merge(args):
             json.dump(merged_payload, f, indent=2)
         written_paths.append(DEFAULT_PUSH_JSON)
 
+    extra_music = f", auto_music_protected={auto_music_protected}" if auto_music_protected else ""
     print(
         f"Merged {len(merged_payload)} reviewed notes "
         f"(auto_applied_tts={applied_count}, pending={pending_count}, clean={clean_count}, "
-        f"proposed_splits={len(proposed_splits)}, retire_candidates={len(retire_candidates)}, model={args.model})."
+        f"proposed_splits={len(proposed_splits)}, retire_candidates={len(retire_candidates)}"
+        f"{extra_music}, model={args.model})."
     )
     for p in written_paths:
         print(f"Wrote: {p}")
@@ -1536,6 +1573,8 @@ def prepare_wave_chunks(
             item["answerTranscriptModel"] = over["answerTranscriptModel"]
         updated_notes.append(item)
 
+    music_flagged = annotate_notes_with_music_detection(updated_notes)
+
     chunks_per_wave = max(1, (wave_size + chunk_size - 1) // chunk_size)
     start_chunk = (wave - 1) * chunks_per_wave + 1
     chunk_nums: list[int] = []
@@ -1585,6 +1624,7 @@ def prepare_wave_chunks(
         "chunkNums": chunk_nums,
         "chunkNames": chunk_names,
         "combinedTranscripts": len(combined),
+        "musicFlagged": music_flagged,
         "batchDir": out_dir,
         "allMlxPath": all_mlx_path,
     }
@@ -1600,7 +1640,7 @@ def cmd_prepare_wave(args):
     print(
         f"[{res['batchId']}] Wave {res['wave']} prepared: {res['notes']} notes -> "
         f"{', '.join(res['chunkNames'])} (chunkNums={res['chunkNums']}, "
-        f"combined_mlx={res['combinedTranscripts']})"
+        f"combined_mlx={res['combinedTranscripts']}, music_flagged={res['musicFlagged']})"
     )
 
 
@@ -1711,6 +1751,26 @@ def audit_reviewed_batch(
             orig_q = str((src or {}).get("questionTranscript") or "")
             if any(tok in orig_q for tok in ("♪", "[Music]", "(Music)")) and use_q is not False:
                 errors.append(f"Chunk {c:03d} #{nid}: possible music clip missing useTtsForQuestion=false")
+            if (
+                (src or {}).get("questionMusicConfidence") == "high"
+                and use_q is not False
+                and not item.get("notMusicConfirmed")
+            ):
+                errors.append(
+                    f"Chunk {c:03d} #{nid}: SoundAnalysis detected high-confidence music in Question audio "
+                    f"({(src or {}).get('questionMusicSummary', '')}); set useTtsForQuestion=false "
+                    f"(or notMusicConfirmed=true after verifying audio)"
+                )
+            if (
+                (src or {}).get("answerMusicConfidence") == "high"
+                and use_a is not False
+                and not item.get("notMusicConfirmed")
+            ):
+                errors.append(
+                    f"Chunk {c:03d} #{nid}: SoundAnalysis detected high-confidence music in Answer audio "
+                    f"({(src or {}).get('answerMusicSummary', '')}); set useTtsForAnswer=false "
+                    f"(or notMusicConfirmed=true after verifying audio)"
+                )
 
             # Subtle hint checks (length & zero answer-word/stem leak)
             if hint:
@@ -1786,6 +1846,216 @@ def cmd_audit(args):
         print("  ERR:", e)
     if res["errors"]:
         sys.exit(1)
+
+
+def _resolve_audio_file(fname: str | None, audio_root: str = AUDIO_ROOT) -> str | None:
+    if not fname or not str(fname).strip().endswith(".m4a"):
+        return None
+    base = os.path.basename(str(fname).strip())
+    stem = os.path.splitext(base)[0]
+    try:
+        bucket = f"{abs(int(stem)) % 100:02d}"
+    except ValueError:
+        return None
+    path = os.path.join(audio_root, bucket, base)
+    return path if os.path.exists(path) else None
+
+
+def ensure_music_detector_binary() -> str | None:
+    """
+    Returns path to the compiled macOS SoundAnalysis binary (~/MemoryPrimePrivate/bin/detect_music),
+    compiling scripts/detect_music.swift on demand if missing or outdated.
+    Returns None gracefully on non-macOS systems or if swiftc is unavailable.
+    """
+    if sys.platform != "darwin":
+        return None
+    if not os.path.exists(MUSIC_DETECTOR_SWIFT):
+        return None
+
+    needs_build = not os.path.exists(MUSIC_DETECTOR_BIN)
+    if not needs_build:
+        try:
+            needs_build = os.path.getmtime(MUSIC_DETECTOR_SWIFT) > os.path.getmtime(MUSIC_DETECTOR_BIN)
+        except OSError:
+            needs_build = True
+
+    if needs_build:
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
+            return None
+        os.makedirs(os.path.dirname(MUSIC_DETECTOR_BIN), exist_ok=True)
+        tmp_bin = MUSIC_DETECTOR_BIN + ".tmp"
+        proc = subprocess.run(
+            [
+                swiftc,
+                "-O",
+                "-framework",
+                "SoundAnalysis",
+                "-framework",
+                "CoreMedia",
+                MUSIC_DETECTOR_SWIFT,
+                "-o",
+                tmp_bin,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            print(f"Warning: could not compile detect_music.swift: {proc.stderr.strip()}", file=sys.stderr)
+            if os.path.exists(tmp_bin):
+                os.remove(tmp_bin)
+            return None
+        os.replace(tmp_bin, MUSIC_DETECTOR_BIN)
+
+    return MUSIC_DETECTOR_BIN if os.path.exists(MUSIC_DETECTOR_BIN) else None
+
+
+def detect_music_for_paths(paths: list[str], max_workers: int = 8) -> dict[str, dict]:
+    """
+    Runs macOS SoundAnalysis across the given .m4a paths in parallel.
+    Returns {path: result_dict}. Gracefully returns {} if unavailable.
+    """
+    unique_paths = [p for p in dict.fromkeys(paths) if p and os.path.exists(p)]
+    if not unique_paths:
+        return {}
+    binary = ensure_music_detector_binary()
+    if not binary:
+        return {}
+
+    workers = max(1, min(max_workers, len(unique_paths)))
+    chunks = [unique_paths[i::workers] for i in range(workers)]
+
+    def _run(chunk: list[str]) -> list[dict]:
+        if not chunk:
+            return []
+        proc = subprocess.run(
+            [binary],
+            input="\n".join(chunk),
+            text=True,
+            capture_output=True,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return []
+
+    out: dict[str, dict] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        for batch_res in ex.map(_run, chunks):
+            for item in batch_res:
+                p = item.get("path")
+                if p:
+                    out[p] = item
+    return out
+
+
+def _format_music_summary(info: dict) -> str:
+    top_labels = ",".join(str(t.get("label")) for t in (info.get("topMusic") or [])[:3])
+    return (
+        f"music={info.get('maxMusic', 0):.2f}, dom={info.get('musicDominantRatio', 0):.2f}, "
+        f"speech={info.get('maxSpeech', 0):.2f}, vocal={info.get('maxVocalMusic', 0):.2f}, "
+        f"top={top_labels}"
+    )
+
+
+def annotate_notes_with_music_detection(notes: list[dict], audio_root: str = AUDIO_ROOT) -> int:
+    """
+    Scans Question & Answer .m4a files for notes using Apple SoundAnalysis and attaches
+    questionMusicDetected/Confidence/Summary (and answerMusic*) whenever music/singing is detected.
+    Returns total number of clips flagged.
+    """
+    if not notes:
+        return 0
+    paths: list[str] = []
+    q_paths: dict[int, str] = {}
+    a_paths: dict[int, str] = {}
+    for idx, note in enumerate(notes):
+        if note.get("questionMusicConfidence"):
+            continue
+        qp = _resolve_audio_file(note.get("questionAudio"), audio_root=audio_root)
+        if qp:
+            q_paths[idx] = qp
+            paths.append(qp)
+        ap = _resolve_audio_file(note.get("answerAudio"), audio_root=audio_root)
+        if ap:
+            a_paths[idx] = ap
+            paths.append(ap)
+
+    if not paths:
+        return 0
+    results = detect_music_for_paths(paths)
+    flagged = 0
+    for idx, note in enumerate(notes):
+        q_info = results.get(q_paths.get(idx, ""))
+        if q_info and q_info.get("confidence") in ("high", "medium"):
+            note["questionMusicDetected"] = True
+            note["questionMusicConfidence"] = q_info["confidence"]
+            note["questionMusicSummary"] = _format_music_summary(q_info)
+            flagged += 1
+        a_info = results.get(a_paths.get(idx, ""))
+        if a_info and a_info.get("confidence") in ("high", "medium"):
+            note["answerMusicDetected"] = True
+            note["answerMusicConfidence"] = a_info["confidence"]
+            note["answerMusicSummary"] = _format_music_summary(a_info)
+            flagged += 1
+    return flagged
+
+
+def cmd_detect_music(args):
+    db_path = os.path.expanduser(args.db) if args.db else LOCAL_DB
+    conn = open_db_readonly(db_path)
+    try:
+        if args.ids:
+            id_list = [int(x.strip()) for x in args.ids.split(",") if x.strip()]
+            placeholders = ",".join("?" for _ in id_list)
+            rows = conn.execute(
+                f"SELECT _id, question, answer, question_transcript, answer_transcript, "
+                f"ai_suggested_answer, use_tts_for_question, use_tts_for_answer "
+                f"FROM notes WHERE _id IN ({placeholders}) ORDER BY _id ASC",
+                id_list,
+            ).fetchall()
+        elif args.all_approved:
+            rows = conn.execute(
+                "SELECT _id, question, answer, question_transcript, answer_transcript, "
+                "ai_suggested_answer, use_tts_for_question, use_tts_for_answer "
+                "FROM notes WHERE ai_suggestion_status = 2 ORDER BY _id ASC"
+            ).fetchall()
+        else:
+            raise ValueError("Provide --ids <comma-separated IDs> or --all-approved")
+    finally:
+        conn.close()
+
+    paths = []
+    lookup: dict[str, tuple[int, str, dict]] = {}
+    for r in rows:
+        rd = dict(r)
+        qp = _resolve_audio_file(rd.get("question"))
+        if qp:
+            paths.append(qp)
+            lookup[qp] = (int(rd["_id"]), "Q", rd)
+        if not args.question_only:
+            ap = _resolve_audio_file(rd.get("answer"))
+            if ap:
+                paths.append(ap)
+                lookup[ap] = (int(rd["_id"]), "A", rd)
+
+    results = detect_music_for_paths(paths)
+    hits = []
+    for p in paths:
+        info = results.get(p)
+        if not info:
+            continue
+        nid, side, rd = lookup[p]
+        conf = info.get("confidence", "none")
+        if args.ids or conf in ("high", "medium"):
+            tts_flag = rd["use_tts_for_question"] if side == "Q" else rd["use_tts_for_answer"]
+            hits.append((nid, side, conf, tts_flag, _format_music_summary(info), (rd.get("ai_suggested_answer") or rd.get("answer_transcript") or "")[:50]))
+
+    print(f"Analyzed {len(paths)} clip(s) across {len(rows)} note(s); matched={len(hits)}")
+    for nid, side, conf, tts_flag, summary, ans in hits:
+        print(f"  #{nid} [{side}] conf={conf:6s} tts={tts_flag} ({summary}) | A: {ans}")
 
 
 def cmd_neighbors(args):
@@ -1957,6 +2227,16 @@ def main():
     nb.add_argument("--window", type=int, default=5, help="Number of IDs before/after target (default: 5)")
     nb.add_argument("--db", default=None, help="Optional SQLite DB path (defaults to local synced DB)")
     nb.set_defaults(func=cmd_neighbors)
+
+    dm = subparsers.add_parser(
+        "detect-music",
+        help="Run local Apple SoundAnalysis music/singing detection on note .m4a clips",
+    )
+    dm.add_argument("--ids", default=None, help="Comma-separated note IDs to analyze (e.g. 8324,8325)")
+    dm.add_argument("--all-approved", action="store_true", help="Scan all ai_suggestion_status=2 notes")
+    dm.add_argument("--question-only", action="store_true", help="Only scan Question audio clips")
+    dm.add_argument("--db", default=None, help="Optional SQLite DB path (defaults to local synced DB)")
+    dm.set_defaults(func=cmd_detect_music)
 
     args = parser.parse_args()
     try:
