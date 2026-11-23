@@ -1960,25 +1960,57 @@ def _format_music_summary(info: dict) -> str:
     )
 
 
-def annotate_notes_with_music_detection(notes: list[dict], audio_root: str = AUDIO_ROOT) -> int:
+def annotate_notes_with_music_detection(
+    notes: list[dict],
+    audio_root: str = AUDIO_ROOT,
+    db_path: str = LOCAL_DB,
+) -> int:
     """
     Scans Question & Answer .m4a files for notes using Apple SoundAnalysis and attaches
     questionMusicDetected/Confidence/Summary (and answerMusic*) whenever music/singing is detected.
+    Falls back to looking up question/answer filenames in LOCAL_DB when not present on the note dict.
     Returns total number of clips flagged.
     """
     if not notes:
         return 0
+
+    need_db_ids = [
+        int(n["id"])
+        for n in notes
+        if "id" in n
+        and not n.get("questionMusicConfidence")
+        and not n.get("questionAudio")
+        and not n.get("answerAudio")
+    ]
+    db_audio_by_id: dict[int, tuple[str | None, str | None]] = {}
+    if need_db_ids and os.path.exists(db_path):
+        conn = open_db_readonly(db_path)
+        try:
+            for chunk_start in range(0, len(need_db_ids), 500):
+                sub_ids = need_db_ids[chunk_start : chunk_start + 500]
+                placeholders = ",".join("?" for _ in sub_ids)
+                for r in conn.execute(
+                    f"SELECT _id, question, answer FROM notes WHERE _id IN ({placeholders})",
+                    sub_ids,
+                ).fetchall():
+                    db_audio_by_id[int(r["_id"])] = (r["question"], r["answer"])
+        finally:
+            conn.close()
+
     paths: list[str] = []
     q_paths: dict[int, str] = {}
     a_paths: dict[int, str] = {}
     for idx, note in enumerate(notes):
         if note.get("questionMusicConfidence"):
             continue
-        qp = _resolve_audio_file(note.get("questionAudio"), audio_root=audio_root)
+        nid = int(note["id"]) if "id" in note else None
+        q_fname = note.get("questionAudio") or (db_audio_by_id.get(nid, (None, None))[0] if nid is not None else None)
+        a_fname = note.get("answerAudio") or (db_audio_by_id.get(nid, (None, None))[1] if nid is not None else None)
+        qp = _resolve_audio_file(q_fname, audio_root=audio_root)
         if qp:
             q_paths[idx] = qp
             paths.append(qp)
-        ap = _resolve_audio_file(note.get("answerAudio"), audio_root=audio_root)
+        ap = _resolve_audio_file(a_fname, audio_root=audio_root)
         if ap:
             a_paths[idx] = ap
             paths.append(ap)
