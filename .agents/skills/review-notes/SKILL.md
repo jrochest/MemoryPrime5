@@ -20,7 +20,7 @@ Use this skill for both:
    ```bash
    python3 scripts/mac_transcriber.py sync-backup
    ```
-   - Pulls `memory_droid.db` (integrity-checked), saves a daily snapshot to `~/MemoryPrimePrivate/backups/pixel_memory_droid_YYYYMMDD.db` (keeping 30 days), and incrementally pulls only new `.m4a` clips.
+   - Pulls `memory_droid.db` (verified with `PRAGMA integrity_check` and monotonic review-history invariants: `reps` table never shrinks and surviving note history cannot regress), saves a daily snapshot to `~/MemoryPrimePrivate/backups/pixel_memory_droid_YYYYMMDD.db` (keeping 30 days), and incrementally pulls only new `.m4a` clips (Q, A, and `ai_feedback_audio`).
    - If the phone is **not** plugged in tonight, `sync-backup` prints `DEVICE_NOT_CONNECTED` and exits with code `2`. Record a skipped run and stop cleanly:
      ```bash
      python3 scripts/mp_review.py update-report --run-note "Phone not plugged in tonight — skipped."
@@ -38,21 +38,25 @@ Use this skill for both:
    - **Acronyms & Splits:** For commonly used acronyms, answer with **just the acronym** (not full expansion + acronym). Disambiguate the question (domain context and/or a clarifying hint like `(Hint: 4-letter Alpha acronym)` when multiple acronyms could match), and emit a separate `"What does <ACRONYM> stand for?"` card in `"proposedSplits"`.
    - **Session & ID-Cluster Context:** Inspect each note's `"sessionContext"` (same-session ±45m and ±5 ID neighbors in the same deck) to infer topic/library context and disambiguate vague prompts without inventing unsupported facts.
    - **Leech & Esoterica Triage:** For high-lapse cards (`lapses >= 4`) or low-ROI esoterica relative to `~/MemoryPrimePrivate/personal_note_rules.md`, either rewrite with sharper contrast/cue OR emit `"suggestRetire": true` + `"retireReason": "..."` (never delete automatically).
-   - **On-Demand Subtle Hints & `[Ambiguous]` Feedback:** Optionally populate `"hint"` (a short ≤ ~10-word retrieval nudge shown only if the user taps **Hint**, never giving the answer away). When a marked note carries `[Ambiguous]`, tighten its question directly with clarifying context, contrast, or a concise phonetic/initialism/mnemonic cue so only one answer fits.
+   - **On-Demand Subtle Hints & `[Ambiguous]` Feedback:** Always populate `"hint"` (a subtle, zero-spoiler 4–12 word retrieval nudge shown only if the user taps **Hint**; never contain any non-stopword or stem from `suggestedAnswer`, and complement rather than repeat any in-question NATO cue). Leave `"hint": ""` only for strict 50/50 binary choices or private numeric IDs. When a marked note carries `[Ambiguous]`, tighten its question directly with clarifying context, contrast, 3-option multiple choice (for open-ended numeric stats), or a concise phonetic/initialism/mnemonic cue so only one answer fits.
+   - **Fact-Checking, Audio Inspection & TTS Hygiene:** Verify uncertain factual claims via `search_web` (prefixing `"Fact-check: ..."` in `dubiousReason` when correcting errors, myths, or causal inversions). When a transcript looks garbled, clipped, or like a song snippet, inspect the original `.m4a` clip directly via `read_file` (`~/MemoryPrimePrivate/device_data/files/com.md.MemoryPrime/AudioMemo/<abs(int(stem))%100:02d>/<filename>`). Set `"useTtsForQuestion": false` and/or `"useTtsForAnswer": false` for music clips, sound effects, pronunciation contrasts, or unrecoverable audio. Never leave raw `ALL_CAPS_UNDERSCORE` identifiers or swallowed code symbols in TTS text (spell out e.g. `"string pipe number."`, `"as View, question mark."`).
 
 3. **Transcribe Newly Recorded Notes & Voice Feedback Memos (`mlx-whisper large-v3-turbo`)**
    ```bash
    .venv/bin/python3 scripts/mac_transcriber.py transcribe --engine mlx --limit 50 --output ~/MemoryPrimePrivate/reviews/fresh_transcripts.json
    .venv/bin/python3 scripts/mac_transcriber.py transcribe-feedback --engine mlx --output ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
    ```
-   - `transcribe-feedback` transcribes any voice feedback `.m4a` clips recorded via **Mark → Voice note** (stored in `notes.ai_feedback_audio`, synced automatically by `sync-backup`), caches transcripts locally, and optionally writes `aiFeedbackAudioTranscript` updates for `push`.
+   - `transcribe-feedback` transcribes any voice feedback `.m4a` clips recorded via **Mark → Voice note** (stored in `notes.ai_feedback_audio`, synced automatically by `sync-backup`), caches transcripts locally, and writes `aiFeedbackAudioTranscript` updates to `feedback_audio_push.json`. If `feedback_audio_push.json` was written, push it right away so voice-memo transcripts appear in AI Notes on the phone:
+     ```bash
+     .venv/bin/python3 scripts/mac_transcriber.py push --physical-only --json ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
+     ```
 
-4. **Export, Review, Auto-Apply (Text + TTS), and Push Newest Unreviewed Notes**
+4. **Export, Review, Auto-Apply (Normalized Text + TTS + Subtle Hints), and Push Newest Unreviewed Notes**
    - Export newest unreviewed notes in 25-note chunks:
      ```bash
      python3 scripts/mp_review.py export --limit 50 --chunk-size 25 --batch-id nightly_<YYYYMMDD> [--transcripts-json ~/MemoryPrimePrivate/reviews/fresh_transcripts.json]
      ```
-   - For each `chunk_XXX.json`, write `reviewed_chunk_XXX.json` in the same batch directory as a JSON array with exact keys (plus optional `"proposedSplits"` whenever a note should be split — e.g., separating acronym recall from `"What does <ACRONYM> stand for?"`, or splitting a multi-item list):
+   - For each `chunk_XXX.json`, write `reviewed_chunk_XXX.json` in the same batch directory as a JSON array with exact keys (plus optional `"useTtsForQuestion": false`, `"useTtsForAnswer": false`, `"suggestRetire": true` + `"retireReason"`, and `"proposedSplits"` whenever a note should be split — e.g., separating acronym recall from `"What does <ACRONYM> stand for?"`, or splitting a multi-item list):
      ```json
      [
        {
@@ -61,20 +65,23 @@ Use this skill for both:
          "dubiousReason": "Answer gave full expansion + acronym; narrowed to the acronym and proposed a separate expansion card.",
          "suggestedQuestion": "...",
          "suggestedAnswer": "...",
+         "hint": "Subtle 4-12 word retrieval nudge with zero answer-word leaks.",
          "proposedSplits": [
            {
              "question": "What does <ACRONYM> stand for?",
              "answer": "<Full expansion>",
+             "hint": "Optional subtle hint for the split card.",
              "reason": "Separate acronym expansion from acronym recall."
            }
          ]
        }
      ]
      ```
-     - If a card is already crisp, atomic, and accurate: set `"isDubious": false`, `"dubiousReason": ""`, and copy the clean transcripts into `"suggestedQuestion"` / `"suggestedAnswer"` (keeps original voice).
-   - Merge (auto-applies revised text + TTS while preserving original `.m4a` files and transcripts; collects any `proposedSplits` into `<batch_dir>/proposed_splits.json`; never overwrites manually locked notes unless re-marked):
+     - If a card is already crisp, atomic, and accurate: set `"isDubious": false`, `"dubiousReason": ""`, copy the clean transcripts into `"suggestedQuestion"` / `"suggestedAnswer"`, and still populate a subtle `"hint"`.
+   - **Pre-merge audit check:** Before merging, validate all `reviewed_chunk_*.json` files with Python to verify: valid JSON, exact matching IDs in order, zero answer-word/stem leaks into `"hint"`, exact NATO first-letter correspondence, zero raw `ALL_CAPS_UNDERSCORE` identifiers, and `"useTtsForQuestion": false` on any music/non-speech clips.
+   - Merge with `--tts-all` (normalizes TTS + subtle hints across all reviewed notes while honoring explicit `useTtsForQuestion/Answer: false` overrides, preserving original `.m4a` files and transcripts, collecting `proposedSplits` / `retireCandidates`, and never overwriting manually locked notes unless re-marked):
      ```bash
-     python3 scripts/mp_review.py merge --batch-id nightly_<YYYYMMDD> [--include-transcripts ~/MemoryPrimePrivate/reviews/fresh_transcripts.json]
+     python3 scripts/mp_review.py merge --batch-id nightly_<YYYYMMDD> --tts-all [--include-transcripts ~/MemoryPrimePrivate/reviews/fresh_transcripts.json]
      ```
    - Push to the plugged-in physical phone:
      ```bash

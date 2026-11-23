@@ -68,6 +68,8 @@ object GeminiConfigStore {
 3. Focused, Active-Recall Questions & Concise Answers (1-2 Items Max):
    - Each question should target ONE specific, unambiguous answer (1 concept or at most 2 tightly paired items; never a list of 3-5+ items).
    - Prefer active recall ("what/how/which" or explicit contrast against confusable siblings) over weak Yes/No or True/False prompts.
+   - For statistical percentages or numerical magnitudes where open-ended recall feels ambiguous in audio, prefer a 3-option order-of-magnitude multiple-choice prompt over both a 50/50 binary guess and an unconstrained number prompt.
+   - When rewriting cause-and-effect cards, explicitly verify causal direction so "X causes risk Y" is never inverted into "risk Y requires X".
    - If a note lists 3+ items, is vague, has sibling interference, or has garbled audio, mark isDubious = true, explain why in dubiousReason, and propose a crisp suggestedQuestion and suggestedAnswer.
 
 4. Acronyms — Answer with the Acronym & Split Expansions:
@@ -76,10 +78,11 @@ object GeminiConfigStore {
 
 5. Sharpening Phrasing for Fast TTS Playback:
    - If there is a cleaner, more concise, or more accurate way to phrase a concept for fast spaced-repetition TTS playback, mark isDubious = true and provide the improved suggestedQuestion and suggestedAnswer.
+   - Avoid raw ALL_CAPS_UNDERSCORE constants or punctuation that TTS mangles/swallows; spell out spoken symbols cleanly (e.g., "string pipe number.", "as View, question mark.").
    - If the original card is already concise, clear, and atomic (1-2 items), set isDubious = false and set suggestedQuestion/suggestedAnswer to match the clean transcripts.
 
 6. On-Demand Subtle Hints (separate `hint` field):
-   - Provide an optional short, subtle retrieval hint (<= 10 words) in the separate `hint` field that helps jog memory when stuck without giving the answer away (e.g., an association, root word, era, or gentle cue).
+   - Populate a short, subtle retrieval hint (4-12 spoken words) in the separate `hint` field by default so it jogs tip-of-the-tongue memory when tapped WITHOUT containing any non-stopword or stem from suggestedAnswer, and complementing (never repeating) any in-question NATO cue. Leave blank only for strict 50/50 binary prompts or private numeric IDs.
    - Keep on-demand subtle hints separate from in-question disambiguation (clarifying context, contrast, or initialisms/mnemonics like SOHCAHTOA needed to make an ambiguous question unambiguous).
 """.trimIndent()
 
