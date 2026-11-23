@@ -124,7 +124,11 @@ def sync_backup_from_device(adb_serial: str | None = None, keep_snapshots: int =
         if integrity != "ok":
             raise RuntimeError(f"Pulled DB failed integrity_check: {integrity}")
         note_count, max_id = conn.execute("SELECT COUNT(*), COALESCE(MAX(_id), 0) FROM notes").fetchone()
-        rows = conn.execute("SELECT question, answer FROM notes").fetchall()
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(notes)").fetchall()}
+        if "ai_feedback_audio" in cols:
+            rows = conn.execute("SELECT question, answer, ai_feedback_audio FROM notes").fetchall()
+        else:
+            rows = [(q, a, None) for q, a in conn.execute("SELECT question, answer FROM notes").fetchall()]
     finally:
         conn.close()
 
@@ -150,11 +154,11 @@ def sync_backup_from_device(adb_serial: str | None = None, keep_snapshots: int =
             except OSError:
                 pass
 
-    # Find missing local .m4a files referenced in the DB.
+    # Find missing local .m4a files referenced in the DB (Q, A, and voice feedback memos).
     missing_rel_paths = []
     seen_rel = set()
-    for q_file, a_file in rows:
-        for fname in (q_file, a_file):
+    for q_file, a_file, fb_file in rows:
+        for fname in (q_file, a_file, fb_file):
             rel = audio_rel_path(fname)
             if not rel or rel in seen_rel:
                 continue
@@ -673,7 +677,7 @@ def transcribe_feedback_audio(
     rows = conn.execute(select_sql).fetchall()
     conn.close()
 
-    cache_path = os.path.join(DATA_DIR, "reviews", "feedback_audio_transcripts.json")
+    cache_path = os.path.join(PRIVATE_DATA_DIR, "reviews", "feedback_audio_transcripts.json")
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     cache: dict[str, str] = {}
     if os.path.exists(cache_path):
@@ -697,7 +701,10 @@ def transcribe_feedback_audio(
         if fname in cache and cache[fname].strip():
             todo.append((int(r["_id"]), fname, cache[fname].strip(), False))
         else:
-            path = get_audio_path(fname)
+            try:
+                path = sanitize_audio_path(fname)
+            except Exception:
+                path = None
             if path and os.path.exists(path):
                 todo.append((int(r["_id"]), fname, path, True))
             else:
