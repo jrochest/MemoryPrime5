@@ -2058,6 +2058,60 @@ def cmd_detect_music(args):
         print(f"  #{nid} [{side}] conf={conf:6s} tts={tts_flag} ({summary}) | A: {ans}")
 
 
+def cmd_to_wav(args):
+    """Converts one or more notes' Q/A .m4a audio clips to 16kHz WAV under ~/MemoryPrimePrivate/tmp_wav/ for multimodal read_file listening."""
+    db_path = os.path.expanduser(args.db) if args.db else LOCAL_DB
+    id_list = [int(x.strip()) for x in args.ids.split(",") if x.strip()]
+    if not id_list:
+        raise ValueError("Provide --ids with one or more comma-separated note IDs")
+    out_dir = os.path.join(PRIVATE_DATA_DIR, "tmp_wav")
+    os.makedirs(out_dir, exist_ok=True)
+    converter = shutil.which("afconvert") or shutil.which("ffmpeg")
+    if not converter:
+        raise RuntimeError("Neither afconvert nor ffmpeg found on PATH")
+
+    conn = open_db_readonly(db_path)
+    try:
+        placeholders = ",".join("?" for _ in id_list)
+        rows = conn.execute(
+            f"SELECT _id, question, answer FROM notes WHERE _id IN ({placeholders}) ORDER BY _id ASC",
+            id_list,
+        ).fetchall()
+    finally:
+        conn.close()
+
+    results = []
+    for r in rows:
+        nid = int(r["_id"])
+        entry: dict = {"id": nid}
+        for side, col in (("questionWav", "question"), ("answerWav", "answer")):
+            if args.side != "both" and (
+                (args.side == "q" and col != "question") or (args.side == "a" and col != "answer")
+            ):
+                continue
+            src = _resolve_audio_file(r[col])
+            if not src:
+                entry[side] = None
+                continue
+            dst = os.path.join(out_dir, f"{nid}_{col[0]}.wav")
+            if not os.path.exists(dst) or os.path.getmtime(src) > os.path.getmtime(dst):
+                if os.path.basename(converter) == "afconvert":
+                    subprocess.run(
+                        [converter, "-f", "WAVE", "-d", "LEI16@16000", src, dst],
+                        check=True,
+                        capture_output=True,
+                    )
+                else:
+                    subprocess.run(
+                        [converter, "-y", "-i", src, "-ar", "16000", "-ac", "1", dst],
+                        check=True,
+                        capture_output=True,
+                    )
+            entry[side] = dst
+        results.append(entry)
+    print(json.dumps(results, indent=2))
+
+
 def cmd_neighbors(args):
     db_path = os.path.expanduser(args.db) if args.db else LOCAL_DB
     conn = open_db_readonly(db_path)
@@ -2237,6 +2291,15 @@ def main():
     dm.add_argument("--question-only", action="store_true", help="Only scan Question audio clips")
     dm.add_argument("--db", default=None, help="Optional SQLite DB path (defaults to local synced DB)")
     dm.set_defaults(func=cmd_detect_music)
+
+    tw = subparsers.add_parser(
+        "to-wav",
+        help="Convert note Q/A .m4a clips to 16kHz WAV under ~/MemoryPrimePrivate/tmp_wav/ for audio inspection",
+    )
+    tw.add_argument("--ids", required=True, help="Comma-separated note IDs (e.g. 12345,12346)")
+    tw.add_argument("--side", choices=["both", "q", "a"], default="both", help="Which clip(s) to convert")
+    tw.add_argument("--db", default=None, help="Optional SQLite DB path (defaults to local synced DB)")
+    tw.set_defaults(func=cmd_to_wav)
 
     args = parser.parse_args()
     try:
