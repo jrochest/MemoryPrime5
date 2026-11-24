@@ -6,12 +6,58 @@ import os
 import platform
 import shlex
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import time
 from datetime import datetime
 from importlib.util import find_spec
+
+DEFAULT_CLIP_TIMEOUT_SEC = 60
+
+
+class ClipTimeoutError(TimeoutError):
+    """Raised when a single audio clip exceeds the per-clip transcription timeout."""
+
+
+def run_with_timeout(fn, timeout_sec: int | None):
+    """Runs fn() with a POSIX SIGALRM guard when timeout_sec > 0."""
+    if not timeout_sec or timeout_sec <= 0 or not hasattr(signal, "SIGALRM"):
+        return fn()
+
+    def _on_timeout(_signum, _frame):
+        raise ClipTimeoutError(f"Clip transcription timed out after {timeout_sec}s")
+
+    prev_handler = signal.getsignal(signal.SIGALRM)
+    signal.signal(signal.SIGALRM, _on_timeout)
+    signal.alarm(int(timeout_sec))
+    try:
+        return fn()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prev_handler)
+
+
+def _clear_mlx_cache():
+    """Releases cached MLX Metal buffers between chunks to avoid long-run GPU stalls."""
+    try:
+        import mlx.core as mx
+
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+            mx.metal.clear_cache()
+    except Exception:
+        pass
+
+
+def _write_json_atomic(path: str, payload):
+    os.makedirs(os.path.dirname(path) or PRIVATE_DATA_DIR, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(tmp_path, path)
 
 APP_PACKAGE = "com.jrochest.mp.debug"
 DB_NAME = "memory_droid.db"
@@ -478,6 +524,7 @@ def process_transcriptions(
     ids_file: str | None = None,
     output_path: str | None = None,
     write_local_db: bool = False,
+    clip_timeout: int = DEFAULT_CLIP_TIMEOUT_SEC,
 ) -> bool:
     if not os.path.exists(LOCAL_DB):
         raise FileNotFoundError(f"Local DB not found: {LOCAL_DB}")
@@ -598,21 +645,50 @@ def process_transcriptions(
     print(f"Found {total_notes} notes to process.")
 
     def transcribe_file(audio_path: str) -> str:
-        if resolved_engine == "mlx":
-            result = mlx_whisper.transcribe(
+        def _run():
+            if resolved_engine == "mlx":
+                return mlx_whisper.transcribe(
+                    audio_path,
+                    path_or_hf_repo=resolved_model,
+                    initial_prompt=INITIAL_PROMPT,
+                    condition_on_previous_text=False,
+                )
+            return audio_model.transcribe(
                 audio_path,
-                path_or_hf_repo=resolved_model,
                 initial_prompt=INITIAL_PROMPT,
+                condition_on_previous_text=False,
             )
-        else:
-            result = audio_model.transcribe(audio_path, initial_prompt=INITIAL_PROMPT)
+
+        result = run_with_timeout(_run, clip_timeout)
         return (result.get("text") or "").strip()
 
+    final_output = os.path.expanduser(output_path) if output_path else OUTPUT_JSON
+    partial_output = f"{final_output}.partial" if output_path else None
     updates = []
+    resumed_ids: set[int] = set()
+    if partial_output and os.path.exists(partial_output):
+        try:
+            with open(partial_output, "r") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                updates = loaded
+                resumed_ids = {int(u["id"]) for u in updates if isinstance(u, dict) and "id" in u}
+                if resumed_ids:
+                    print(
+                        f"Resuming from checkpoint {partial_output}: skipping {len(resumed_ids)} already-transcribed note(s).",
+                        flush=True,
+                    )
+        except Exception as e:
+            print(f"Warning: Ignoring unreadable checkpoint {partial_output}: {e}", flush=True)
+
     start_time = time.time()
+    interrupted = False
+    newly_processed = 0
 
     for idx, note in enumerate(notes, 1):
         n_id = note["_id"]
+        if n_id in resumed_ids:
+            continue
         question = note["question"]
         answer = note["answer"]
         q_model = (note["question_transcript_model"] or "").strip()
@@ -658,14 +734,18 @@ def process_transcriptions(
                 if not audio_path.endswith(".m4a"):
                     audio_path += ".m4a"
                 if os.path.exists(audio_path):
-                    print(f"{progress_str} Transcribing Question for Note ID {n_id}")
-                    raw_text = transcribe_file(audio_path)
+                    print(f"{progress_str} Transcribing Question for Note ID {n_id}", flush=True)
+                    try:
+                        raw_text = transcribe_file(audio_path)
+                    except ClipTimeoutError as e:
+                        print(f"  [TIMEOUT Q #{n_id}]: {e} — skipping clip", flush=True)
+                        raw_text = ""
                     if raw_text:
-                        print(f"  [STT Q]: {raw_text}")
+                        print(f"  [STT Q]: {raw_text}", flush=True)
                         if use_gemma:
                             final_q = analyze_with_gemma(client, raw_text)
                             final_q_model = "gemma-4-26b-moe-mac"
-                            print(f"  [Gemma Q]: {final_q}")
+                            print(f"  [Gemma Q]: {final_q}", flush=True)
                         else:
                             final_q = raw_text
                             final_q_model = model_tag
@@ -675,21 +755,25 @@ def process_transcriptions(
                         update_obj["questionTranscriptGeneratedAt"] = now_ms
                         has_update = True
                 else:
-                    print(f"Warning: Audio file not found: {audio_path}")
+                    print(f"Warning: Audio file not found: {audio_path}", flush=True)
 
             if answer_needs_update:
                 audio_path = sanitize_audio_path(answer)
                 if not audio_path.endswith(".m4a"):
                     audio_path += ".m4a"
                 if os.path.exists(audio_path):
-                    print(f"{progress_str} Transcribing Answer for Note ID {n_id}")
-                    raw_text = transcribe_file(audio_path)
+                    print(f"{progress_str} Transcribing Answer for Note ID {n_id}", flush=True)
+                    try:
+                        raw_text = transcribe_file(audio_path)
+                    except ClipTimeoutError as e:
+                        print(f"  [TIMEOUT A #{n_id}]: {e} — skipping clip", flush=True)
+                        raw_text = ""
                     if raw_text:
-                        print(f"  [STT A]: {raw_text}")
+                        print(f"  [STT A]: {raw_text}", flush=True)
                         if use_gemma:
                             final_a = analyze_with_gemma(client, raw_text)
                             final_a_model = "gemma-4-26b-moe-mac"
-                            print(f"  [Gemma A]: {final_a}")
+                            print(f"  [Gemma A]: {final_a}", flush=True)
                         else:
                             final_a = raw_text
                             final_a_model = model_tag
@@ -699,15 +783,19 @@ def process_transcriptions(
                         update_obj["answerTranscriptGeneratedAt"] = now_ms
                         has_update = True
                 else:
-                    print(f"Warning: Audio file not found: {audio_path}")
+                    print(f"Warning: Audio file not found: {audio_path}", flush=True)
         except KeyboardInterrupt:
-            print("\nReceived stop signal! Saving progress so far...")
+            print("\nReceived stop signal! Saving progress so far...", flush=True)
+            interrupted = True
             if has_update:
                 updates.append(update_obj)
+            if partial_output and updates:
+                _write_json_atomic(partial_output, updates)
             break
 
         if has_update:
             updates.append(update_obj)
+            newly_processed += 1
             if write_local_db:
                 if "questionTranscript" in update_obj:
                     conn.execute(
@@ -745,21 +833,29 @@ def process_transcriptions(
                             n_id,
                         ),
                     )
+            if newly_processed % 20 == 0:
+                if resolved_engine == "mlx":
+                    _clear_mlx_cache()
+                if partial_output:
+                    _write_json_atomic(partial_output, updates)
 
     if write_local_db and updates:
         conn.commit()
     conn.close()
 
     elapsed = time.time() - start_time
-    final_output = os.path.expanduser(output_path) if output_path else OUTPUT_JSON
+    if interrupted:
+        print(f"Interrupted after saving {len(updates)} update(s) to checkpoint {partial_output or final_output} in {elapsed:.1f}s.", flush=True)
+        return False
+
     if updates:
-        os.makedirs(os.path.dirname(final_output) or PRIVATE_DATA_DIR, exist_ok=True)
-        with open(final_output, "w") as f:
-            json.dump(updates, f, indent=2)
-        print(f"Saved {len(updates)} updates to {final_output} in {elapsed:.1f}s.")
+        _write_json_atomic(final_output, updates)
+        if partial_output and os.path.exists(partial_output):
+            os.remove(partial_output)
+        print(f"Saved {len(updates)} updates to {final_output} in {elapsed:.1f}s.", flush=True)
         return True
 
-    print(f"No transcripts generated (elapsed {elapsed:.1f}s).")
+    print(f"No transcripts generated (elapsed {elapsed:.1f}s).", flush=True)
     return False
 
 
@@ -874,9 +970,18 @@ def transcribe_feedback_audio(
 
         for nid, fname, path, _ in need_whisper:
             if resolved_engine == "mlx":
-                res = mlx_whisper.transcribe(path, path_or_hf_repo=resolved_model, initial_prompt=INITIAL_PROMPT)
+                res = mlx_whisper.transcribe(
+                    path,
+                    path_or_hf_repo=resolved_model,
+                    initial_prompt=INITIAL_PROMPT,
+                    condition_on_previous_text=False,
+                )
             else:
-                res = audio_model.transcribe(path, initial_prompt=INITIAL_PROMPT)
+                res = audio_model.transcribe(
+                    path,
+                    initial_prompt=INITIAL_PROMPT,
+                    condition_on_previous_text=False,
+                )
             text = (res.get("text") or "").strip()
             print(f"  [Feedback #{nid} | {fname}]: {text}")
             if text:
@@ -966,6 +1071,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Write generated transcripts back into local memory_droid.db as well",
     )
+    parser.add_argument(
+        "--clip-timeout",
+        type=int,
+        default=DEFAULT_CLIP_TIMEOUT_SEC,
+        help=f"Max seconds per audio clip before skipping (default: {DEFAULT_CLIP_TIMEOUT_SEC}; 0 disables)",
+    )
     return parser
 
 
@@ -996,6 +1107,7 @@ def main():
                 ids_file=args.ids_file,
                 output_path=args.output,
                 write_local_db=args.write_local_db,
+                clip_timeout=args.clip_timeout,
             )
         elif cmd == "transcribe-feedback":
             transcribe_feedback_audio(
@@ -1013,6 +1125,7 @@ def main():
                 limit=args.limit,
                 output_path=args.output,
                 write_local_db=args.write_local_db,
+                clip_timeout=args.clip_timeout,
             ):
                 push_and_trigger(json_path=args.output, adb_serial=args.adb_serial)
         elif cmd == "push":
@@ -1033,6 +1146,7 @@ def main():
                 include_gemini=args.include_gemini,
                 output_path=args.output,
                 write_local_db=args.write_local_db,
+                clip_timeout=args.clip_timeout,
             ):
                 push_and_trigger(json_path=args.output, adb_serial=args.adb_serial)
         else:
@@ -1047,6 +1161,7 @@ def main():
                 include_gemini=args.include_gemini,
                 output_path=args.output,
                 write_local_db=args.write_local_db,
+                clip_timeout=args.clip_timeout,
             )
             print("\nTranscription complete! Reconnect your device and run `python3 scripts/mac_transcriber.py push` to sync.")
     except Exception as e:

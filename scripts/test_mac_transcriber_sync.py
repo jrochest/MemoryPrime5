@@ -1,6 +1,8 @@
+import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 
 import mac_transcriber
@@ -79,6 +81,23 @@ class MonotonicHistoryInvariantTest(unittest.TestCase):
 
             report = mac_transcriber.verify_monotonic_history(new, ref)
             self.assertTrue(any("notes table shrank sharply" in e for e in report["errors"]))
+
+
+class TranscriptionHardeningTest(unittest.TestCase):
+    def test_run_with_timeout_returns_result(self):
+        self.assertEqual(mac_transcriber.run_with_timeout(lambda: "ok", 5), "ok")
+
+    def test_run_with_timeout_raises_clip_timeout_error(self):
+        with self.assertRaises(mac_transcriber.ClipTimeoutError):
+            mac_transcriber.run_with_timeout(lambda: time.sleep(3), 1)
+
+    def test_write_json_atomic_writes_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "out.json")
+            mac_transcriber._write_json_atomic(target, [{"id": 1, "questionTranscript": "hello"}])
+            self.assertFalse(os.path.exists(target + ".tmp"))
+            with open(target) as f:
+                self.assertEqual(json.load(f), [{"id": 1, "questionTranscript": "hello"}])
 
 
 if __name__ == "__main__":
