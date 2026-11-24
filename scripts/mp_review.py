@@ -1487,6 +1487,115 @@ def cmd_approve_splits(args):
     print(f"Wrote {len(payload)} createNew TTS split card(s) to: {out_path}")
 
 
+DEFAULT_RETIRED_DECK_NAME = "Retired (saved) inactive"
+PROTECTED_DECK_KEYWORDS = ("inactive", "dad", "family", "personal")
+
+
+def build_retire_to_deck_payload(
+    candidate_ids: list[int],
+    db_path: str,
+    deck_name: str = DEFAULT_RETIRED_DECK_NAME,
+    min_lapses: int | None = None,
+    exclude_ids: set[int] | None = None,
+) -> tuple[list[dict], list[int]]:
+    """Builds a lossless moveToDeckName payload, refusing to move notes from inactive/personal decks."""
+    if not os.path.exists(db_path):
+        raise FileNotFoundError(f"SQLite DB not found: {db_path}")
+
+    excluded = exclude_ids or set()
+    ordered_ids = [int(i) for i in candidate_ids if int(i) not in excluded]
+    if not ordered_ids:
+        return [], []
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows_by_id: dict[int, tuple[int, str, int]] = {}
+        for i in range(0, len(ordered_ids), 500):
+            chunk = ordered_ids[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"""
+                SELECT n._id, CAST(n.category AS INTEGER) AS cat_id,
+                       COALESCE(d.name, '') AS deck_name,
+                       COALESCE(n.lapses, 0) AS lapses
+                FROM notes n
+                LEFT JOIN decks d ON CAST(n.category AS INTEGER) = d._id
+                WHERE n._id IN ({ph})
+                """,
+                chunk,
+            )
+            for nid, cat_id, dname, lapses in cur.fetchall():
+                rows_by_id[int(nid)] = (int(cat_id or 0), str(dname or ""), int(lapses or 0))
+    finally:
+        conn.close()
+
+    payload: list[dict] = []
+    skipped_protected: list[int] = []
+    target_lower = deck_name.strip().lower()
+    for nid in ordered_ids:
+        info = rows_by_id.get(nid)
+        if not info:
+            continue
+        cat_id, dname, lapses = info
+        dname_lower = dname.lower()
+        if cat_id <= 0 or dname_lower == target_lower or any(k in dname_lower for k in PROTECTED_DECK_KEYWORDS):
+            skipped_protected.append(nid)
+            continue
+        if min_lapses is not None and lapses < min_lapses:
+            continue
+        payload.append(
+            {
+                "id": nid,
+                "moveToDeckName": deck_name.strip(),
+                "onlyFromCategory": cat_id,
+            }
+        )
+    return payload, skipped_protected
+
+
+def cmd_retire_to_deck(args):
+    db_path = os.path.expanduser(args.db) if args.db else (LATEST_DEVICE_DB if os.path.exists(LATEST_DEVICE_DB) else LOCAL_DB)
+    exclude_ids = {int(x.strip()) for x in (args.exclude_ids or "").split(",") if x.strip()}
+
+    if args.ids:
+        candidate_ids = [int(x.strip()) for x in args.ids.split(",") if x.strip()]
+    elif args.retire_json:
+        with open(os.path.expanduser(args.retire_json), "r") as f:
+            raw = json.load(f)
+        candidate_ids = [int(x["id"]) for x in raw if isinstance(x, dict) and "id" in x]
+    else:
+        state = load_cumulative_state()
+        rcs = state.get("retireCandidates", {})
+        candidate_ids = [
+            int(rc["id"])
+            for rc in sorted(rcs.values(), key=lambda x: (int(x.get("lapses", 0)), int(x.get("id", 0))), reverse=True)
+            if "id" in rc
+        ]
+
+    payload, skipped = build_retire_to_deck_payload(
+        candidate_ids=candidate_ids,
+        db_path=db_path,
+        deck_name=args.deck_name,
+        min_lapses=args.min_lapses,
+        exclude_ids=exclude_ids,
+    )
+    if not payload:
+        print(f"No eligible active-deck notes matched for retiring (skippedProtected={len(skipped)}).")
+        return
+
+    os.makedirs(REVIEWS_DIR, exist_ok=True)
+    out_path = os.path.expanduser(args.output) if args.output else os.path.join(
+        REVIEWS_DIR, f"retire_to_deck_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    )
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    with open(out_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    print(
+        f"Wrote {len(payload)} moveToDeckName payload entry/entries -> '{args.deck_name}' "
+        f"(skippedProtected={len(skipped)}): {out_path}"
+    )
+
+
 AUDIT_STOPWORDS = {
     "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "by", "for",
     "with", "from", "as", "is", "are", "was", "were", "be", "been", "being", "it",
@@ -2283,6 +2392,23 @@ def main():
     ap.add_argument("--output", default=None, help="Output push JSON path")
     ap.add_argument("--model", default="antigravity-gemini-4-neon", help="Model tag stamped in ai_review_model")
     ap.set_defaults(func=cmd_approve_splits)
+
+    rt = subparsers.add_parser(
+        "retire-to-deck",
+        help="Build a lossless moveToDeckName push JSON to move approved retire candidates to an inactive retired deck",
+    )
+    rt.add_argument(
+        "--deck-name",
+        default=DEFAULT_RETIRED_DECK_NAME,
+        help=f"Target inactive deck name (default: '{DEFAULT_RETIRED_DECK_NAME}')",
+    )
+    rt.add_argument("--retire-json", default=None, help="Optional retire_candidates.json (defaults to cumulative_state.json)")
+    rt.add_argument("--ids", default=None, help="Explicit comma-separated note IDs to move")
+    rt.add_argument("--exclude-ids", default=None, help="Comma-separated note IDs to keep untouched")
+    rt.add_argument("--min-lapses", type=int, default=None, help="Only include notes with at least N lapses")
+    rt.add_argument("--db", default=None, help="SQLite DB path (default: latest_device.db or device_data DB)")
+    rt.add_argument("--output", default=None, help="Output push JSON path")
+    rt.set_defaults(func=cmd_retire_to_deck)
 
     st = subparsers.add_parser("status", help="Show DB and Antigravity review coverage")
     st.set_defaults(func=cmd_status)

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 object AiSuggestionEvents {
     val batchLandedFlow = MutableSharedFlow<Int>(extraBufferCapacity = 16)
     val notesInsertedFlow = MutableSharedFlow<List<Int>>(extraBufferCapacity = 16)
+    val deckMembershipChangedFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val dbChangedVersion = MutableStateFlow(0L)
 
     fun notifyDbChanged() {
@@ -28,5 +29,9 @@ object AiSuggestionEvents {
         if (insertedIds.isNotEmpty()) {
             notesInsertedFlow.tryEmit(insertedIds)
         }
+    }
+
+    fun notifyDeckMembershipChanged() {
+        deckMembershipChangedFlow.tryEmit(Unit)
     }
 }

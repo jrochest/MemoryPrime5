@@ -48,7 +48,7 @@ Unlike visual flashcards, listeners cannot scan back and forth across a sentence
 
 ## 6. Combat Interference & Handle High-Lapse Leeches
 - **Distinguish confusable siblings:** Closely related APIs, algorithms, or terms cause proactive/retroactive interference and chronic lapses. Rewrite colliding prompts to explicitly highlight the **distinguishing contrast** (e.g., *"unlike X"* or *"for configuring an object in-place vs. transforming it"*).
-- **Leech triage (`lapses >= 4`):** Repeatedly failed cards usually suffer from interference, vague cues, missing domain context, or low utility. Either sharpen the contrast/cue to make the card tractable, or — if the card is low-ROI / overly esoteric relative to the user's personal goals — set `"suggestRetire": true` with a concise `"retireReason"` (never delete automatically).
+- **Leech triage (`lapses >= 4`):** Repeatedly failed cards usually suffer from interference, vague cues, missing domain context, or low utility. Either sharpen the contrast/cue to make the card tractable, or — if a **non-personal** card is low-ROI / overly esoteric / duplicate relative to the user's personal goals — set `"suggestRetire": true` with a concise `"retireReason"` so approved retirements can be moved losslessly to an inactive retired deck (never auto-deleted). **Never flag personal, family, or autobiographical memory cards for retirement** — keep them untouched in their original deck.
 
 ## 7. Use Session & ID-Cluster Context
 - Notes recorded in the same study session (within ~45 minutes) or adjacent IDs in the same deck often share a topic, library, or framework.

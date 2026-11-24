@@ -136,6 +136,12 @@ class SpacedRepeaterActivity
                 deckLoadManager.get().addInsertedNotesToQueues(insertedIds)
             }
         }
+
+        lifecycleScope.launch {
+            AiSuggestionEvents.deckMembershipChangedFlow.collect {
+                deckLoadManager.get().reloadDecksFromDatabase()
+            }
+        }
     }
 
     public override fun onResume() {

@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -209,6 +210,44 @@ class MpReviewPipelineTest(unittest.TestCase):
                 json.dump(forgot_out, f)
             audit_ok = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
             self.assertEqual(audit_ok["errors"], [])
+
+    def test_retire_to_deck_protects_inactive_and_personal_decks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "test.db")
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE decks (_id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("CREATE TABLE notes (_id INTEGER PRIMARY KEY, category TEXT, lapses INTEGER)")
+            conn.executemany(
+                "INSERT INTO decks (_id, name) VALUES (?, ?)",
+                [
+                    (1, "New Trivia (saved) active"),
+                    (1003, "personal archive inactive"),
+                    (1009, "Retired (saved) inactive"),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO notes (_id, category, lapses) VALUES (?, ?, ?)",
+                [
+                    (10, "1", 12),
+                    (11, "1", 2),
+                    (12, "1003", 15),
+                    (13, "1009", 9),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            payload, skipped = mp_review.build_retire_to_deck_payload(
+                candidate_ids=[10, 11, 12, 13],
+                db_path=db_path,
+                deck_name="Retired (saved) inactive",
+                min_lapses=4,
+            )
+            self.assertEqual(
+                payload,
+                [{"id": 10, "moveToDeckName": "Retired (saved) inactive", "onlyFromCategory": 1}],
+            )
+            self.assertEqual(skipped, [12, 13])
 
 
 if __name__ == "__main__":

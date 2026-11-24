@@ -99,6 +99,13 @@ class DeckLoadManager @Inject constructor(
         android.util.Log.i("DeckLoadManager", "addInsertedNotesToQueues: added $addedCount new notes")
     }
 
+    suspend fun reloadDecksFromDatabase() {
+        withContext(Dispatchers.Main) {
+            needsToLoadDecksFromDatabase = true
+        }
+        refreshDeckListAndFocusFirstActiveNonemptyQueue()
+    }
+
     suspend fun refreshDeckListAndFocusFirstActiveNonemptyQueue() {
         withContext(Dispatchers.Main) {
             // Load deck just once and afterward make the in memory the source of truth and keep

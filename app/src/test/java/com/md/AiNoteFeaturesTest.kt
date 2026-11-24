@@ -1,10 +1,13 @@
 package com.md
 
+import com.md.modesetters.DeckInfo
 import com.md.modesetters.PlaybackRepeatCoordinator
 import com.md.modesetters.PracticeModeStateHandler
 import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
+import com.md.provider.Deck
 import com.md.provider.Note
+import com.md.receivers.TranscriptImportReceiver
 import com.md.workers.GeminiNoteWorker
 import org.json.JSONArray
 import org.json.JSONObject
@@ -252,5 +255,22 @@ class AiNoteFeaturesTest {
         assertEquals(1.2f, TtsSpeaker.DEFAULT_SPEECH_RATE, 0.001f)
         assertEquals(1.2f, TtsSpeaker.speechRateFor(speedUp = false), 0.001f)
         assertEquals(1.68f, TtsSpeaker.speechRateFor(speedUp = true), 0.001f)
+    }
+
+    @Test
+    fun shouldApplyDeckMove_guardsSourceDeckAndSkipsRedundantMoves() {
+        assertTrue(TranscriptImportReceiver.shouldApplyDeckMove(currentCategory = 1, targetDeckId = 1009, onlyFromCategory = 1))
+        assertFalse(TranscriptImportReceiver.shouldApplyDeckMove(currentCategory = 1003, targetDeckId = 1009, onlyFromCategory = 1))
+        assertFalse(TranscriptImportReceiver.shouldApplyDeckMove(currentCategory = 1009, targetDeckId = 1009, onlyFromCategory = null))
+        assertFalse(TranscriptImportReceiver.shouldApplyDeckMove(currentCategory = 1, targetDeckId = -1, onlyFromCategory = 1))
+        assertTrue(TranscriptImportReceiver.shouldApplyDeckMove(currentCategory = 1, targetDeckId = 1009, onlyFromCategory = null))
+    }
+
+    @Test
+    fun retiredInactiveDeck_isMarkedInactiveByDeckInfo() {
+        val retiredDeck = DeckInfo(Deck(1009, "Retired (saved) inactive"), null)
+        val activeDeck = DeckInfo(Deck(1, "New Trivia (saved) active"), null)
+        assertFalse(retiredDeck.isActive)
+        assertTrue(activeDeck.isActive)
     }
 }

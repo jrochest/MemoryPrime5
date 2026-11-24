@@ -5,9 +5,14 @@ import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import android.widget.Toast
+import com.md.DbContants
+import com.md.NotesProvider
+import com.md.provider.AbstractDeck
 import com.md.provider.AbstractNote
+import com.md.provider.Deck
 import com.md.provider.Note
 import com.md.workers.AiSuggestionEvents
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +25,24 @@ import java.io.File
 class TranscriptImportReceiver : BroadcastReceiver() {
     companion object {
         const val TAG = "TranscriptImport"
+
+        /**
+         * Guards deck moves so a retirement batch never moves cards out of an unintended
+         * (e.g. personal/inactive) deck or writes redundant updates.
+         */
+        @JvmStatic
+        fun shouldApplyDeckMove(
+            currentCategory: Int?,
+            targetDeckId: Int,
+            onlyFromCategory: Int?
+        ): Boolean {
+            if (targetDeckId <= 0) return false
+            if (currentCategory == targetDeckId) return false
+            if (onlyFromCategory != null && onlyFromCategory > 0 && currentCategory != onlyFromCategory) {
+                return false
+            }
+            return true
+        }
     }
 
     private data class ExistingNoteState(
@@ -28,7 +51,8 @@ class TranscriptImportReceiver : BroadcastReceiver() {
         val aiDecidedAt: Long,
         val markedForReviewAt: Long,
         val questionTranscriptModel: String?,
-        val answerTranscriptModel: String?
+        val answerTranscriptModel: String?,
+        val category: Int?
     )
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -68,7 +92,10 @@ class TranscriptImportReceiver : BroadcastReceiver() {
 
                 val existingMap = queryExistingNotes(appContext, allIds)
                 val sourceCategoryMap = queryNoteCategories(appContext, sourceNoteIds)
+                val deckIdByNameCache = HashMap<String, Int>()
                 var updatedCount = 0
+                var movedCount = 0
+                var lastMovedDeckName = ""
                 var newlyPendingCount = 0
                 var newlyAppliedCount = 0
                 val insertedIds = ArrayList<Int>()
@@ -346,6 +373,28 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                         }
                     }
 
+                    if (obj.has("moveToDeckName") || obj.has("moveToDeckId")) {
+                        val requestedName = obj.optString("moveToDeckName", "").trim()
+                        val targetDeckId = when {
+                            requestedName.isNotEmpty() -> deckIdByNameCache.getOrPut(requestedName) {
+                                findOrCreateDeckByName(appContext, requestedName) ?: -1
+                            }
+                            else -> obj.optInt("moveToDeckId", -1)
+                        }
+                        val onlyFromCat = if (obj.has("onlyFromCategory")) {
+                            obj.optInt("onlyFromCategory", -1).takeIf { it > 0 }
+                        } else {
+                            null
+                        }
+                        if (existing != null && shouldApplyDeckMove(existing.category, targetDeckId, onlyFromCat)) {
+                            values.put(AbstractNote.CATEGORY, targetDeckId.toString())
+                            movedCount++
+                            if (requestedName.isNotEmpty()) {
+                                lastMovedDeckName = requestedName
+                            }
+                        }
+                    }
+
                     if (values.size() > 0) {
                         operations.add(
                             ContentProviderOperation.newUpdate(AbstractNote.CONTENT_URI)
@@ -368,10 +417,12 @@ class TranscriptImportReceiver : BroadcastReceiver() {
 
                 Log.i(
                     TAG,
-                    "Successfully updated $updatedCount notes (newlyApplied=$newlyAppliedCount, newlyPending=$newlyPendingCount), created ${insertedIds.size} TTS cards (skippedDuplicates=$skippedDuplicateCreates)."
+                    "Successfully updated $updatedCount notes (newlyApplied=$newlyAppliedCount, newlyPending=$newlyPendingCount, moved=$movedCount), created ${insertedIds.size} TTS cards (skippedDuplicates=$skippedDuplicateCreates)."
                 )
 
-                if (insertedIds.isNotEmpty()) {
+                if (movedCount > 0) {
+                    AiSuggestionEvents.notifyDeckMembershipChanged()
+                } else if (insertedIds.isNotEmpty()) {
                     AiSuggestionEvents.notifyNotesInserted(insertedIds)
                 }
 
@@ -380,6 +431,8 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                 } else if (updatedCount > 0 || insertedIds.isNotEmpty()) {
                     AiSuggestionEvents.notifyDbChanged()
                     val toastText = when {
+                        movedCount > 0 ->
+                            "Moved $movedCount note${if (movedCount == 1) "" else "s"} to ${lastMovedDeckName.ifBlank { "target deck" }}!"
                         insertedIds.isNotEmpty() && newlyAppliedCount > 0 ->
                             "Applied $newlyAppliedCount AI improvements and added ${insertedIds.size} split TTS card${if (insertedIds.size == 1) "" else "s"}!"
                         insertedIds.isNotEmpty() ->
@@ -418,7 +471,8 @@ class TranscriptImportReceiver : BroadcastReceiver() {
             AbstractNote.AI_DECIDED_AT,
             AbstractNote.MARKED_FOR_REVIEW_AT,
             AbstractNote.QUESTION_TRANSCRIPT_MODEL,
-            AbstractNote.ANSWER_TRANSCRIPT_MODEL
+            AbstractNote.ANSWER_TRANSCRIPT_MODEL,
+            AbstractNote.CATEGORY
         )
         for (chunk in ids.distinct().chunked(500)) {
             val placeholders = chunk.joinToString(",") { "?" }
@@ -439,6 +493,7 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                     val markIdx = c.getColumnIndex(AbstractNote.MARKED_FOR_REVIEW_AT)
                     val qModelIdx = c.getColumnIndex(AbstractNote.QUESTION_TRANSCRIPT_MODEL)
                     val aModelIdx = c.getColumnIndex(AbstractNote.ANSWER_TRANSCRIPT_MODEL)
+                    val catIdx = c.getColumnIndex(AbstractNote.CATEGORY)
                     while (c.moveToNext()) {
                         val id = c.getInt(idIdx)
                         result[id] = ExistingNoteState(
@@ -447,7 +502,8 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             aiDecidedAt = if (decIdx != -1) c.getLong(decIdx) else 0L,
                             markedForReviewAt = if (markIdx != -1) c.getLong(markIdx) else 0L,
                             questionTranscriptModel = if (qModelIdx != -1) c.getString(qModelIdx) else null,
-                            answerTranscriptModel = if (aModelIdx != -1) c.getString(aModelIdx) else null
+                            answerTranscriptModel = if (aModelIdx != -1) c.getString(aModelIdx) else null,
+                            category = if (catIdx != -1) c.getString(catIdx)?.toIntOrNull() else null
                         )
                     }
                 }
@@ -456,6 +512,35 @@ class TranscriptImportReceiver : BroadcastReceiver() {
             }
         }
         return result
+    }
+
+    private fun findOrCreateDeckByName(context: Context, deckName: String): Int? {
+        return try {
+            val dbPath = DbContants.getDatabasePath(context)
+            SQLiteDatabase.openDatabase(dbPath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.rawQuery(
+                    "SELECT ${Deck._ID} FROM ${NotesProvider.DECKS_TABLE_NAME} WHERE ${AbstractDeck.NAME} = ? COLLATE NOCASE LIMIT 1",
+                    arrayOf(deckName)
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        return cursor.getInt(0)
+                    }
+                }
+                val values = ContentValues().apply {
+                    put(AbstractDeck.NAME, deckName)
+                }
+                val rowId = db.insertOrThrow(NotesProvider.DECKS_TABLE_NAME, null, values)
+                if (rowId > 0L) {
+                    Log.i(TAG, "Created deck '$deckName' with id=$rowId")
+                    rowId.toInt()
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to find or create deck '$deckName'", e)
+            null
+        }
     }
 
     private fun queryNoteCategories(
