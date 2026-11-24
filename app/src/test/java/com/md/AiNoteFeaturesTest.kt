@@ -3,6 +3,7 @@ package com.md
 import com.md.modesetters.DeckInfo
 import com.md.modesetters.PlaybackRepeatCoordinator
 import com.md.modesetters.PracticeModeStateHandler
+import com.md.modesetters.TtsSpeakResult
 import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
 import com.md.provider.Deck
@@ -257,6 +258,19 @@ class AiNoteFeaturesTest {
         assertEquals(1.2f, TtsSpeaker.DEFAULT_SPEECH_RATE, 0.001f)
         assertEquals(1.2f, TtsSpeaker.speechRateFor(speedUp = false), 0.001f)
         assertEquals(1.68f, TtsSpeaker.speechRateFor(speedUp = true), 0.001f)
+    }
+
+    @Test
+    fun ttsSpeaker_stopImmediatelyInterruptsPendingCallbacks() {
+        val results = mutableListOf<TtsSpeakResult>()
+        TtsSpeaker.registerPendingCallbackForTest("test_utt_1") { results.add(it) }
+        TtsSpeaker.registerPendingCallbackForTest("test_utt_2") { results.add(it) }
+        assertEquals(2, TtsSpeaker.pendingCallbackCountForTest())
+
+        TtsSpeaker.stop()
+
+        assertEquals(listOf(TtsSpeakResult.INTERRUPTED, TtsSpeakResult.INTERRUPTED), results)
+        assertEquals(0, TtsSpeaker.pendingCallbackCountForTest())
     }
 
     @Test

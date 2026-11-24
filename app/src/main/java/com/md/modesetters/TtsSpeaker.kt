@@ -163,7 +163,23 @@ object TtsSpeaker : TextToSpeech.OnInitListener {
             tts?.stop()
         } catch (_: Exception) {
         }
+        drainPendingCallbacks(TtsSpeakResult.INTERRUPTED)
     }
+
+    internal fun drainPendingCallbacks(result: TtsSpeakResult) {
+        for (utteranceId in pendingCallbacks.keys.toList()) {
+            pendingCallbacks.remove(utteranceId)?.invoke(result)
+        }
+    }
+
+    internal fun registerPendingCallbackForTest(
+        utteranceId: String,
+        callback: (TtsSpeakResult) -> Unit,
+    ) {
+        pendingCallbacks[utteranceId] = callback
+    }
+
+    internal fun pendingCallbackCountForTest(): Int = pendingCallbacks.size
 
     private fun finishAnnouncementIfMatches(utteranceId: String?) {
         if (utteranceId == null) return

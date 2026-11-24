@@ -126,8 +126,11 @@ class PracticeModeStateHandler @Inject constructor(
             // replay.
             val unused = activity.lifecycleScope.async { activity.lowVolumePrimeSpeakerTone() }
             delay(500)
-            // Re-check in case a click arrived during the 500ms speaker-prime window.
-            if (!repeatCoordinator.isPostponedNow() && !TtsSpeaker.isSpeakingAnnouncement()) {
+            // Re-check in case a click or activity pause arrived during the 500ms speaker-prime window.
+            if (activity.isAtLeastResumed() &&
+                !repeatCoordinator.isPostponedNow() &&
+                !TtsSpeaker.isSpeakingAnnouncement()
+            ) {
                 break
             }
         }
@@ -236,6 +239,7 @@ class PracticeModeStateHandler @Inject constructor(
                                     }
                                     if (firstResult == TtsSpeakResult.COMPLETED &&
                                         firstPlay &&
+                                        activity.isAtLeastResumed() &&
                                         !repeatCoordinator.isPostponedNow() &&
                                         !TtsSpeaker.isSpeakingAnnouncement()
                                     ) {

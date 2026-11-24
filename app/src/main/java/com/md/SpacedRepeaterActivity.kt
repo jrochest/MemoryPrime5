@@ -166,8 +166,11 @@ class SpacedRepeaterActivity
     override fun onPause() {
         super.onPause()
 
-        // Hiding stops the repeat playback in learning mode.
+        // Hiding or locking the screen immediately stops both audio-file and TTS playback.
+        // Pocket mode keeps the activity RESUMED with a dark Compose surface, so it is unaffected.
+        MoveManager.cancelJobs()
         audioPlayer.get().pause()
+        TtsSpeaker.stop()
 
         playbackServiceOnPause()
         maybeStopTone()
