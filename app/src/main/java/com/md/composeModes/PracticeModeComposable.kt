@@ -3,7 +3,9 @@ package com.md.composeModes
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -180,6 +184,17 @@ class PracticeModeComposerManager @Inject constructor(
                 TtsSpeaker.speak("Mark mode", lowVolume = true)
                 practiceModeViewModel.practiceStateFlow.value = PracticeMode.Marking
             },
+            onMarkLongPress = {
+                interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
+                keepScreenOn.keepScreenOn()
+                activity.lowVolumeClickTone()
+                val msg = when (stateModel.toggleMarkCurrentNoteForReview()) {
+                    true -> "marked"
+                    false -> "unmarked"
+                    null -> "no note to mark"
+                }
+                TtsSpeaker.speak(msg)
+            },
             onHintTap = {
                 interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
                 keepScreenOn.keepScreenOn()
@@ -207,6 +222,7 @@ class PracticeModeComposerManager @Inject constructor(
         onDisabledRecordMode: () -> Unit = { },
         onDeleteTap: () -> Unit = {},
         onMarkTap: () -> Unit = {},
+        onMarkLongPress: () -> Unit = {},
         onHintTap: () -> Unit = {},
         onMiddleButtonTapInPracticeMode: () -> Unit = {},
         practiceMode: PracticeMode,
@@ -957,7 +973,8 @@ class PracticeModeComposerManager @Inject constructor(
                             MarkButton(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
                                 isMarked = isMarked,
-                                onMarkTap = onMarkTap
+                                onMarkTap = onMarkTap,
+                                onMarkLongPress = onMarkLongPress
                             )
                             DeleteButton(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -1076,29 +1093,73 @@ class PracticeModeComposerManager @Inject constructor(
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun MarkButton(
         modifier: Modifier,
         isMarked: Boolean,
         onMarkTap: () -> Unit,
+        onMarkLongPress: () -> Unit,
     ) {
-        NTapButton(
+        var tapCount by remember { mutableStateOf(0) }
+        var previousTapTimeMillis by remember { mutableStateOf(0L) }
+        val maxTimeBetweenTapsMillis = 1000
+        val haptics = LocalHapticFeedback.current
+        val containerColor = if (isMarked) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+        }
+        val contentColor = if (isMarked) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+        Surface(
             modifier = modifier,
-            onTap = { stateModel.postponePlaybackRepeat() },
-            onNTap = onMarkTap,
-            colors = if (isMarked) ButtonStyles.ImportantButtonColor() else ButtonStyles.MediumImportanceButtonColor()
+            shape = RoundedCornerShape(28.dp),
+            color = containerColor,
+            contentColor = contentColor,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = if (isMarked) "🚩 Marked" else "Mark",
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = if (isMarked) "Double tap for options" else "Double tap to mark",
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .combinedClickable(
+                        onClick = {
+                            stateModel.postponePlaybackRepeat()
+                            val currentTime = SystemClock.uptimeMillis()
+                            if (currentTime - previousTapTimeMillis <= maxTimeBetweenTapsMillis) {
+                                tapCount++
+                                if (tapCount >= 2) {
+                                    onMarkTap()
+                                    tapCount = 0
+                                }
+                            } else {
+                                tapCount = 1
+                            }
+                            previousTapTimeMillis = currentTime
+                        },
+                        onLongClick = {
+                            tapCount = 0
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onMarkLongPress()
+                        }
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (isMarked) "🚩 Marked" else "Mark",
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = if (isMarked) "Hold to unmark · 2x options" else "Hold to mark · 2x options",
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }
