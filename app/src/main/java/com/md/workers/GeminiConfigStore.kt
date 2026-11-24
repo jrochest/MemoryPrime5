@@ -79,6 +79,7 @@ object GeminiConfigStore {
 5. Sharpening Phrasing for Fast TTS Playback:
    - If there is a cleaner, more concise, or more accurate way to phrase a concept for fast spaced-repetition TTS playback, mark isDubious = true and provide the improved suggestedQuestion and suggestedAnswer.
    - Avoid raw ALL_CAPS_UNDERSCORE constants or punctuation that TTS mangles/swallows; spell out spoken symbols cleanly (e.g., "string pipe number.", "as View, question mark.").
+   - Preserve original audio instead of TTS only when the sound itself is essential (song/artist/melody recognition clips, sung/hummed tunes, sound effects, pronunciation contrasts, or native foreign-language clips). Ignore incidental background music (e.g., gym, treadmill, or radio audio behind a spoken non-music question) and use clean TTS.
    - If the original card is already concise, clear, and atomic (1-2 items), set isDubious = false and set suggestedQuestion/suggestedAnswer to match the clean transcripts.
 
 6. On-Demand Subtle Hints (separate `hint` field):

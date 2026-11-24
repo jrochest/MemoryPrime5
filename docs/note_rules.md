@@ -58,7 +58,10 @@ Unlike visual flashcards, listeners cannot scan back and forth across a sentence
 ## 8. Sharpening Phrasing for Fast TTS Playback
 - If the speaker's phrasing is wordy, circular, or slightly imprecise, mark `isDubious = true` and propose a crisp, idiomatic `suggestedQuestion` and `suggestedAnswer` suitable for rapid spaced-repetition TTS playback.
 - **TTS Pronunciation Hygiene:** Never leave raw `ALL_CAPS_UNDERSCORE` constants or code punctuation that TTS mangles or swallows — write speakable forms (e.g., `"AudioFocus loss transient can duck."` instead of `"AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK"`, and spell out spoken operators like `"string pipe number."` or `"as View, question mark."`).
-- **Preserve Original Audio When Speech Synthesis Would Break the Card:** For music/song snippets, sound effects, pronunciation contrasts (where identical spellings must sound different), or genuinely unrecoverable muffled clips, keep original audio (`useTtsForQuestion: false` and/or `useTtsForAnswer: false`) rather than forcing TTS.
+- **Preserve Original Audio Only When the Sound Itself Matters:** Keep original audio (`useTtsForQuestion: false` and/or `useTtsForAnswer: false`) when speech synthesis would break the card — specifically:
+  - **Music/song-recognition cards** where the music itself is the focus of the card (typically naming a song title, artist, band, or composer, or featuring a hummed/sung melody or musical riff).
+  - **Sound effects, native foreign-language clips, pronunciation contrasts** (where identical spellings must sound different), or genuinely unrecoverable muffled clips.
+  - **Ignore incidental background music:** Notes recorded with ambient/background music (such as at a gym/treadmill or with radio/TV playing in the background) on a non-music topic should still use clean TTS — do **not** keep original audio just because background music is audible.
 - If the original Question and Answer are already clear, atomic (1–2 items), well-scoped, and accurate, set `isDubious = false` and leave `suggestedQuestion` / `suggestedAnswer` equal to the clean transcripts.
 
 ## 9. On-Demand Subtle Hints vs. `[Ambiguous]` In-Question Disambiguation

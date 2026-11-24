@@ -1893,8 +1893,15 @@ def audit_reviewed_batch(
 
             src = in_by_id.get(int(nid)) if nid is not None else None
             orig_q = str((src or {}).get("questionTranscript") or "")
-            if any(tok in orig_q for tok in ("♪", "[Music]", "(Music)")) and use_q is not False:
-                errors.append(f"Chunk {c:03d} #{nid}: possible music clip missing useTtsForQuestion=false")
+            if (
+                any(tok in orig_q for tok in ("♪", "[Music]", "(Music)"))
+                and use_q is not False
+                and not item.get("notMusicConfirmed")
+            ):
+                errors.append(
+                    f"Chunk {c:03d} #{nid}: possible music clip missing useTtsForQuestion=false "
+                    f"(or notMusicConfirmed=true if incidental background music on a non-music topic)"
+                )
             if (
                 (src or {}).get("questionMusicConfidence") == "high"
                 and use_q is not False
@@ -1903,7 +1910,7 @@ def audit_reviewed_batch(
                 errors.append(
                     f"Chunk {c:03d} #{nid}: SoundAnalysis detected high-confidence music in Question audio "
                     f"({(src or {}).get('questionMusicSummary', '')}); set useTtsForQuestion=false "
-                    f"(or notMusicConfirmed=true after verifying audio)"
+                    f"(or notMusicConfirmed=true if incidental background music on a non-music topic)"
                 )
             if (
                 (src or {}).get("answerMusicConfidence") == "high"
@@ -1913,7 +1920,7 @@ def audit_reviewed_batch(
                 errors.append(
                     f"Chunk {c:03d} #{nid}: SoundAnalysis detected high-confidence music in Answer audio "
                     f"({(src or {}).get('answerMusicSummary', '')}); set useTtsForAnswer=false "
-                    f"(or notMusicConfirmed=true after verifying audio)"
+                    f"(or notMusicConfirmed=true if incidental background music on a non-music topic)"
                 )
 
             # Subtle hint checks (length & zero answer-word/stem leak)
