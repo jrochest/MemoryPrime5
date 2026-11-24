@@ -40,11 +40,11 @@ Unlike visual flashcards, listeners cannot scan back and forth across a sentence
 - **Audio Cloze (`blank`):** Spoken fill-in-the-blank prompts (e.g., *"The config file is blank.json"*) are effective in audio — preserve and format them cleanly.
 - **Flag Multi-Item Lists:** If a recorded note lists 3+ separate items or rambles across multiple concepts, mark `isDubious = true`, explain why in `dubiousReason`, tighten the card to the core 1–2 items, and emit any additional split cards in `proposedSplits`.
 
-## 5. Acronyms: Answer with the Acronym & Split Expansion into a Separate Card
+## 5. Acronyms: Answer with the Acronym & Only Expand When Worth Memorizing
 - **Acronym-only answer:** When a concept is commonly referred to by a standard acronym (e.g., *RBAC*, *CIDR*, *ACID*), the answer should be **just the acronym** — not the full spelled-out expansion plus the acronym.
-- **Separate acronym recall from acronym expansion:** Never combine *"what acronym describes concept X?"* and *"what does acronym X stand for?"* into one card.
+- **Keep recall and expansion separate, and do not over-generate expansion cards:** Never combine *"what acronym describes concept X?"* and *"what does acronym X stand for?"* into one card.
   - Keep the original card focused on recalling the acronym, and **disambiguate the question** so only one acronym fits: add brief domain/library context (supported by the card or its session cluster) and, when multiple acronyms could still match, add a concise clarifying hint such as `(Hint: Alpha acronym)` or `(Hint: 4-letter Alpha acronym)` without giving away extra letters.
-  - Propose a **separate follow-up split card** (`"What does <ACRONYM> stand for?"` → `"<Full expansion>"`, or split long acronyms into halves if cleaner) in `proposedSplits` so it surfaces in the cumulative report for approval.
+  - **Only** propose a separate `"What does <ACRONYM> stand for?"` card in `proposedSplits` when **either** (a) the speaker's original note explicitly asks to understand or spell out the acronym, **or** (b) memorizing the spelled-out expansion is genuinely high-value on its own. Do **not** auto-generate expansion cards for routine internal/org acronyms or initialisms where the learner only needs to recognize and say the acronym itself.
 
 ## 6. Combat Interference & Handle High-Lapse Leeches
 - **Distinguish confusable siblings:** Closely related APIs, algorithms, or terms cause proactive/retroactive interference and chronic lapses. Rewrite colliding prompts to explicitly highlight the **distinguishing contrast** (e.g., *"unlike X"* or *"for configuring an object in-place vs. transforming it"*).

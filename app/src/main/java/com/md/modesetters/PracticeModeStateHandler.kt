@@ -321,6 +321,12 @@ class PracticeModeStateHandler @Inject constructor(
     }
 
     /**
+     * Returns whether the currently displayed practice note is already marked for AI review.
+     */
+    fun isCurrentNoteMarkedForReview(): Boolean =
+        currentNotePartManager.noteStateFlow.value?.currentNote?.isMarkedForReview == true
+
+    /**
      * Toggles the "Mark for review" flag on the currently displayed practice note so Antigravity
      * can pick it up in the cumulative review report. Stays on the current card without restarting audio.
      * Returns true if now marked, false if now unmarked, or null if no note is focused.

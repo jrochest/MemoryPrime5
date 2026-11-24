@@ -98,12 +98,12 @@ class ExternalClickCounter
     companion object {
         const val MAX_COMMAND_COUNT = 8
 
-        fun commandAnnouncement(command: Int): String = when (command) {
+        fun commandAnnouncement(command: Int, isCurrentNoteMarked: Boolean = false): String = when (command) {
             1 -> "good"
             2 -> "bad"
             3 -> "back"
             4 -> "postpone"
-            5 -> "mark"
+            5 -> if (isCurrentNoteMarked) "unmark" else "mark"
             6 -> "delete"
             7 -> "easy"
             8 -> "hard"
@@ -138,7 +138,12 @@ class ExternalClickCounter
     }
 
     private fun announcePendingCommand() {
-        TtsSpeaker.speak(commandAnnouncement(pendingCommandCount))
+        TtsSpeaker.speak(
+            commandAnnouncement(
+                pendingCommandCount,
+                isCurrentNoteMarked = practiceModeHandler.isCurrentNoteMarkedForReview()
+            )
+        )
     }
 
     private fun executePendingCommand(handler: PracticeModeStateHandler) {

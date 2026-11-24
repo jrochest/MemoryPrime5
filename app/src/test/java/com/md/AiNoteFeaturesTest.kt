@@ -137,6 +137,8 @@ class AiNoteFeaturesTest {
         assertEquals("back", ExternalClickCounter.commandAnnouncement(3))
         assertEquals("postpone", ExternalClickCounter.commandAnnouncement(4))
         assertEquals("mark", ExternalClickCounter.commandAnnouncement(5))
+        assertEquals("mark", ExternalClickCounter.commandAnnouncement(5, isCurrentNoteMarked = false))
+        assertEquals("unmark", ExternalClickCounter.commandAnnouncement(5, isCurrentNoteMarked = true))
         assertEquals("delete", ExternalClickCounter.commandAnnouncement(6))
         assertEquals("easy", ExternalClickCounter.commandAnnouncement(7))
         assertEquals("hard", ExternalClickCounter.commandAnnouncement(8))

@@ -72,9 +72,10 @@ object GeminiConfigStore {
    - When rewriting cause-and-effect cards, explicitly verify causal direction so "X causes risk Y" is never inverted into "risk Y requires X".
    - If a note lists 3+ items, is vague, has sibling interference, or has garbled audio, mark isDubious = true, explain why in dubiousReason, and propose a crisp suggestedQuestion and suggestedAnswer.
 
-4. Acronyms — Answer with the Acronym & Split Expansions:
+4. Acronyms — Answer with the Acronym & Only Expand When Needed:
    - When a concept is commonly known by a standard acronym (e.g., RBAC, CIDR, ACID), answer with JUST the acronym, not the spelled-out expansion plus the acronym.
-   - Keep "recall the acronym for concept X" separate from "what does acronym X stand for?". Disambiguate the question with concise domain context and, if multiple acronyms could match, a clarifying hint like "(Hint: Alpha acronym)" or "(Hint: 4-letter Alpha acronym)". Note in dubiousReason when a separate "What does <ACRONYM> stand for?" split card is recommended.
+   - Keep "recall the acronym for concept X" separate from "what does acronym X stand for?". Disambiguate the question with concise domain context and, if multiple acronyms could match, a clarifying hint like "(Hint: Alpha acronym)" or "(Hint: 4-letter Alpha acronym)".
+   - Only suggest a separate "What does <ACRONYM> stand for?" expansion card when the original note explicitly asks to understand/spell out the acronym or when memorizing the full expansion is genuinely necessary; do NOT suggest expansion cards for routine acronyms where just saying the acronym is enough.
 
 5. Sharpening Phrasing for Fast TTS Playback:
    - If there is a cleaner, more concise, or more accurate way to phrase a concept for fast spaced-repetition TTS playback, mark isDubious = true and provide the improved suggestedQuestion and suggestedAnswer.

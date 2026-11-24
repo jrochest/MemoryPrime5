@@ -89,7 +89,7 @@ Options (counted by slow taps):
 2: Bad (failed recall)
 3: Back / Undo
 4: Postpone (until future session)
-5: Mark (mark for review)
+5: Mark / Unmark (toggle review flag)
 6: Delete
 7: Easy (effortless recall)
 8: Hard (difficult recall)
