@@ -39,10 +39,11 @@ STATUS_LABELS = {
 }
 
 
-def open_db_readonly(db_path: str = LOCAL_DB) -> sqlite3.Connection:
-    if not os.path.exists(db_path):
-        raise FileNotFoundError(f"Database not found: {db_path}")
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+def open_db_readonly(db_path: str | None = None) -> sqlite3.Connection:
+    resolved = db_path or LOCAL_DB
+    if not os.path.exists(resolved):
+        raise FileNotFoundError(f"Database not found: {resolved}")
+    conn = sqlite3.connect(f"file:{resolved}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -269,6 +270,33 @@ def cmd_export(args):
                     active_deck_ids.append(int(r["_id"]))
             elif "inactive" not in d_name.lower():
                 active_deck_ids.append(int(r["_id"]))
+
+        # Prioritize decks the user actually practices (reps in last 180d), falling back to deck ID order.
+        recent_reps_by_deck: dict[int, int] = {}
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "reps" in tables:
+                rep_cols = [r[1] for r in conn.execute("PRAGMA table_info(reps)").fetchall()]
+                ts_col = next((c for c in rep_cols if "time" in c.lower()), None)
+                if ts_col:
+                    max_ts = conn.execute(f"SELECT MAX({ts_col}) FROM reps").fetchone()[0] or 0
+                    cutoff_ms = int(max_ts) - 180 * 86400 * 1000
+                    for d_cat, cnt in conn.execute(
+                        f"""
+                        SELECT CAST(n.category AS INTEGER), COUNT(*)
+                        FROM reps r
+                        JOIN notes n ON n._id = r.note_id
+                        WHERE r.{ts_col} >= ?
+                        GROUP BY CAST(n.category AS INTEGER)
+                        """,
+                        (cutoff_ms,),
+                    ).fetchall():
+                        if d_cat is not None:
+                            recent_reps_by_deck[int(d_cat)] = int(cnt)
+        except Exception:
+            pass
+        active_deck_ids.sort(key=lambda did: (-recent_reps_by_deck.get(did, 0), did))
+
         ordered_rows = []
         for d_id in active_deck_ids:
             overdue = conn.execute(
@@ -281,14 +309,21 @@ def cmd_export(args):
                 "WHERE CAST(grade AS INTEGER) < 2 AND category = ? ORDER BY _id ASC",
                 (d_id,),
             ).fetchall()
-            deck_q = list(overdue) + list(acq)
-            deck_q.sort(
+            deck_due_now = list(overdue) + list(acq)
+            deck_due_now.sort(
                 key=lambda n: (
                     (int(n["next_rep"] or 0) - int(n["last_rep"] or 0)) * 10000
                     - (int(n["priority"]) if n["priority"] is not None else 100)
                 )
             )
-            ordered_rows.extend(deck_q)
+            upcoming = conn.execute(
+                f"SELECT {', '.join(select_cols)} FROM notes "
+                "WHERE CAST(grade AS INTEGER) >= 2 AND category = ? AND next_rep >= ? "
+                "ORDER BY next_rep ASC, (next_rep - last_rep) ASC, _id ASC",
+                (d_id, days),
+            ).fetchall()
+            ordered_rows.extend(deck_due_now)
+            ordered_rows.extend(upcoming)
     else:
         where_clauses = []
         params: list = []
@@ -317,8 +352,8 @@ def cmd_export(args):
             continue
         if not args.include_reviewed:
             if args.order == "queue":
-                already_tts = has_tts_cols and int(row["ai_suggestion_status"] or 0) == 2 and bool(row["use_tts_for_question"]) and bool(row["use_tts_for_answer"])
-                if already_tts or str(n_id) in reviewed_ids:
+                already_approved = has_tts_cols and int(row["ai_suggestion_status"] or 0) == 2
+                if already_approved or str(n_id) in reviewed_ids:
                     continue
             else:
                 if str(n_id) in reviewed_ids:

@@ -249,6 +249,81 @@ class MpReviewPipelineTest(unittest.TestCase):
             )
             self.assertEqual(skipped, [12, 13])
 
+    def test_queue_export_continues_to_upcoming_due_soonest_in_practiced_deck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "test.db")
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE decks (_id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute(
+                """
+                CREATE TABLE notes (
+                    _id INTEGER PRIMARY KEY, grade TEXT, question TEXT, answer TEXT,
+                    category TEXT, lapses INTEGER, last_rep INTEGER, next_rep INTEGER,
+                    priority INTEGER, question_transcript TEXT, answer_transcript TEXT,
+                    question_transcript_model TEXT, answer_transcript_model TEXT,
+                    ai_reviewed_at INTEGER, ai_suggestion_status INTEGER,
+                    use_tts_for_question INTEGER, use_tts_for_answer INTEGER
+                )
+                """
+            )
+            conn.execute("CREATE TABLE reps (_id INTEGER PRIMARY KEY, note_id INTEGER, time_stamp INTEGER)")
+            days = mp_review.current_days_since_start()
+            conn.executemany(
+                "INSERT INTO decks (_id, name) VALUES (?, ?)",
+                [(1, "Main Active"), (2, "Dormant Active")],
+            )
+            conn.executemany(
+                """
+                INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (101, "4", "1.m4a", "2.m4a", "1", 0, days - 5, days - 1, 100, "Q overdue", "A", "", "", 0, 0, 0, 0),
+                    (102, "4", "3.m4a", "4.m4a", "1", 0, days - 2, days + 2, 100, "Q soon", "A", "", "", 0, 0, 0, 0),
+                    (103, "4", "5.m4a", "6.m4a", "1", 0, days - 2, days + 20, 100, "Q later", "A", "", "", 0, 0, 0, 0),
+                    (201, "4", "7.m4a", "8.m4a", "2", 0, days - 10, days - 5, 100, "Q dormant", "A", "", "", 0, 0, 0, 0),
+                ],
+            )
+            # Only Deck #1 was practiced recently
+            conn.execute("INSERT INTO reps VALUES (1, 101, 1795500000000)")
+            conn.commit()
+            conn.close()
+
+            old_db = mp_review.LOCAL_DB
+            old_latest_db = mp_review.LATEST_DEVICE_DB
+            old_reviews = mp_review.REVIEWS_DIR
+            old_reviewed_file = mp_review.REVIEWED_IDS_FILE
+            try:
+                mp_review.LOCAL_DB = db_path
+                mp_review.LATEST_DEVICE_DB = db_path
+                mp_review.REVIEWS_DIR = tmp
+                mp_review.REVIEWED_IDS_FILE = os.path.join(tmp, "reviewed_ids.json")
+                ns = type(
+                    "Args",
+                    (),
+                    {
+                        "order": "queue",
+                        "deck": None,
+                        "limit": 3,
+                        "chunk_size": 10,
+                        "allow_untranscribed": True,
+                        "include_reviewed": False,
+                        "max_id": None,
+                        "min_id": None,
+                        "transcripts_json": None,
+                        "batch_id": "qtest",
+                        "db": db_path,
+                    },
+                )()
+                mp_review.cmd_export(ns)
+                with open(os.path.join(tmp, "qtest", "chunk_001.json")) as f:
+                    exported = json.load(f)
+                self.assertEqual([n["id"] for n in exported], [101, 102, 103])
+            finally:
+                mp_review.LOCAL_DB = old_db
+                mp_review.LATEST_DEVICE_DB = old_latest_db
+                mp_review.REVIEWS_DIR = old_reviews
+                mp_review.REVIEWED_IDS_FILE = old_reviewed_file
+
 
 if __name__ == "__main__":
     unittest.main()
