@@ -1,5 +1,6 @@
 package com.md
 
+import com.md.composeModes.OldNoteTranscriptContent
 import com.md.modesetters.DeckInfo
 import com.md.modesetters.PlaybackRepeatCoordinator
 import com.md.modesetters.PracticeModeStateHandler
@@ -143,6 +144,18 @@ class AiNoteFeaturesTest {
         assertEquals("delete", ExternalClickCounter.commandAnnouncement(6))
         assertEquals("easy", ExternalClickCounter.commandAnnouncement(7))
         assertEquals("hard", ExternalClickCounter.commandAnnouncement(8))
+
+        assertEquals(null, ExternalClickCounter.commandDisplayLabel(0))
+        assertEquals("Good", ExternalClickCounter.commandDisplayLabel(1))
+        assertEquals("Bad", ExternalClickCounter.commandDisplayLabel(2))
+        assertEquals("Back", ExternalClickCounter.commandDisplayLabel(3))
+        assertEquals("Postpone", ExternalClickCounter.commandDisplayLabel(4))
+        assertEquals("Mark", ExternalClickCounter.commandDisplayLabel(5, isCurrentNoteMarked = false))
+        assertEquals("Unmark", ExternalClickCounter.commandDisplayLabel(5, isCurrentNoteMarked = true))
+        assertEquals("Delete", ExternalClickCounter.commandDisplayLabel(6))
+        assertEquals("Easy", ExternalClickCounter.commandDisplayLabel(7))
+        assertEquals("Hard", ExternalClickCounter.commandDisplayLabel(8))
+        assertEquals(null, ExternalClickCounter.commandDisplayLabel(9))
     }
 
     @Test
@@ -288,5 +301,28 @@ class AiNoteFeaturesTest {
         val activeDeck = DeckInfo(Deck(1, "New Trivia (saved) active"), null)
         assertFalse(retiredDeck.isActive)
         assertTrue(activeDeck.isActive)
+    }
+
+    @Test
+    fun oldNoteTranscriptContent_handlesEmptyPartialAndFullTranscripts() {
+        val empty = OldNoteTranscriptContent.from(null, "   ")
+        assertFalse(empty.hasContent)
+        assertEquals(null, empty.question)
+        assertEquals(null, empty.answer)
+
+        val questionOnly = OldNoteTranscriptContent.from("  What is Alpha Bravo? ", "")
+        assertTrue(questionOnly.hasContent)
+        assertEquals("What is Alpha Bravo?", questionOnly.question)
+        assertEquals(null, questionOnly.answer)
+
+        val answerOnly = OldNoteTranscriptContent.from(null, "  Always Be Closing  ")
+        assertTrue(answerOnly.hasContent)
+        assertEquals(null, answerOnly.question)
+        assertEquals("Always Be Closing", answerOnly.answer)
+
+        val both = OldNoteTranscriptContent.from(" Q text ", " A text ")
+        assertTrue(both.hasContent)
+        assertEquals("Q text", both.question)
+        assertEquals("A text", both.answer)
     }
 }

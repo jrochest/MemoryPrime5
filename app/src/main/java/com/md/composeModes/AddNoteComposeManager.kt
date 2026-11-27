@@ -5,17 +5,27 @@ import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateListOf
@@ -23,12 +33,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.md.AudioRecorder
 import com.md.DbNoteEditor
@@ -177,21 +196,61 @@ class AddNoteComposeManager @Inject constructor(
 }
 
 
+internal data class OldNoteTranscriptContent(
+    val question: String?,
+    val answer: String?,
+) {
+    val hasContent: Boolean
+        get() = question != null || answer != null
+
+    companion object {
+        fun from(
+            questionTranscript: String?,
+            answerTranscript: String?,
+        ): OldNoteTranscriptContent {
+            return OldNoteTranscriptContent(
+                question = questionTranscript?.trim()?.takeIf { it.isNotEmpty() },
+                answer = answerTranscript?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+}
+
+
 @Composable
 fun AudioRecordForPart(
     modifier: Modifier,
     notePart: NotePart,
-    audioRecorderProvider: Provider<AudioRecorder>
+    audioRecorderProvider: Provider<AudioRecorder>,
+    oldQuestionTranscript: String? = null,
+    oldAnswerTranscript: String? = null,
 ) {
     val isRecording = remember { mutableStateOf(false) }
-    if (!isRecording.value) {
-        val text = "Tap to record ${notePart.name}"
-        FilledTonalButton(modifier = modifier.semantics(mergeDescendants = true) {
+    val oldContent = OldNoteTranscriptContent.from(oldQuestionTranscript, oldAnswerTranscript)
+    val transcriptScrollState = rememberScrollState()
+    LaunchedEffect(oldContent) {
+        transcriptScrollState.scrollTo(0)
+    }
+
+    val text = if (!isRecording.value) {
+        "Tap to record ${notePart.name}"
+    } else {
+        "Tap to stop recording ${notePart.name}"
+    }
+
+    FilledTonalButton(
+        modifier = modifier.semantics(mergeDescendants = true) {
             contentDescription = text
         },
-            shape = RoundedCornerShape(28.dp),
-            colors = MediumImportanceButtonColor(),
-            onClick = {
+        shape = RoundedCornerShape(28.dp),
+        colors = if (!isRecording.value) MediumImportanceButtonColor() else ImportantButtonColor(),
+        contentPadding = if (oldContent.hasContent) {
+            PaddingValues(horizontal = 16.dp, vertical = 16.dp)
+        } else {
+            ButtonDefaults.ContentPadding
+        },
+        onClick = {
+            if (!isRecording.value) {
                 if (notePart.pendingRecorder == null) {
                     val newRecorder = audioRecorderProvider.get()
                     newRecorder.start()
@@ -205,21 +264,7 @@ fun AudioRecordForPart(
                 } else {
                     isRecording.value = true
                 }
-            }) {
-            RecorderButtonText(
-                text =
-                "Tap to record ${notePart.name}"
-            )
-        }
-    } else {
-        val text = "Tap to stop recording ${notePart.name}"
-        FilledTonalButton(modifier = modifier
-            .semantics(mergeDescendants = true) {
-                                                contentDescription = text
-            },
-            shape = RoundedCornerShape(28.dp),
-            colors = ImportantButtonColor(),
-            onClick = {
+            } else {
                 fun handleFailedPendingRecording() {
                     val recorder = checkNotNull(notePart.pendingRecorder)
                     notePart.pendingRecorder = null
@@ -247,21 +292,110 @@ fun AudioRecordForPart(
                         Log.d("AddNoteComposeManager", "stop tap: too small for ${notePart.name}")
                         TtsSpeaker.speak("Recording too short")
                         handleFailedPendingRecording()
-                    }  catch (e: RecordingTooQuiet) {
+                    } catch (e: RecordingTooQuiet) {
                         Log.d("AddNoteComposeManager", "stop tap: too quiet for ${notePart.name}")
                         TtsSpeaker.speak("Recording too quiet")
                         handleFailedPendingRecording()
                     }
                 }
                 isRecording.value = false
-            }) {
-            RecorderButtonText(
-                text = text
-            )
+            }
+        }
+    ) {
+        if (!oldContent.hasContent) {
+            RecorderButtonText(text = text)
+        } else {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val maxTranscriptHeight = if (constraints.hasBoundedHeight) {
+                    (maxHeight - 56.dp).coerceAtLeast(0.dp)
+                } else {
+                    Dp.Unspecified
+                }
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = maxTranscriptHeight)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(LocalContentColor.current.copy(alpha = 0.08f))
+                            .verticalScroll(transcriptScrollState)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Old content:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LocalContentColor.current.copy(alpha = 0.75f),
+                        )
+                        if (oldContent.question != null) {
+                            OldTranscriptLine(
+                                label = "Q:",
+                                transcript = oldContent.question,
+                                isActivePart = !notePart.partIsAnswer,
+                            )
+                        }
+                        if (oldContent.answer != null) {
+                            OldTranscriptLine(
+                                label = "A:",
+                                transcript = oldContent.answer,
+                                isActivePart = notePart.partIsAnswer,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RecorderButtonText(text = text)
+                    }
+                }
+            }
         }
     }
+}
 
-
+@Composable
+private fun OldTranscriptLine(
+    label: String,
+    transcript: String,
+    isActivePart: Boolean,
+) {
+    val contentColor = LocalContentColor.current
+    val textColor = if (isActivePart) contentColor else contentColor.copy(alpha = 0.78f)
+    val textStyle = if (isActivePart) {
+        MaterialTheme.typography.bodyLarge
+    } else {
+        MaterialTheme.typography.bodyMedium
+    }
+    Text(
+        text = buildAnnotatedString {
+            withStyle(
+                SpanStyle(
+                    fontWeight = if (isActivePart) FontWeight.Bold else FontWeight.SemiBold,
+                    fontStyle = FontStyle.Normal,
+                )
+            ) {
+                append("$label ")
+            }
+            withStyle(
+                SpanStyle(
+                    fontStyle = FontStyle.Italic,
+                )
+            ) {
+                append(transcript)
+            }
+        },
+        style = textStyle,
+        color = textColor,
+        textAlign = TextAlign.Start,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -306,5 +440,9 @@ fun SaveButtonForPendingNotePartRecording(
 
 @Composable
 fun RecorderButtonText(text: String) {
-    Text(text = text, style = MaterialTheme.typography.titleMedium)
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        textAlign = TextAlign.Center,
+    )
 }

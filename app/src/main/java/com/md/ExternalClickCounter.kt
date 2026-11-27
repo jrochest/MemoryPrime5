@@ -109,6 +109,18 @@ class ExternalClickCounter
             8 -> "hard"
             else -> "unknown command"
         }
+
+        fun commandDisplayLabel(command: Int, isCurrentNoteMarked: Boolean = false): String? = when (command) {
+            1 -> "Good"
+            2 -> "Bad"
+            3 -> "Back"
+            4 -> "Postpone"
+            5 -> if (isCurrentNoteMarked) "Unmark" else "Mark"
+            6 -> "Delete"
+            7 -> "Easy"
+            8 -> "Hard"
+            else -> null
+        }
     }
 
     private fun processTapGroup(tapCount: Int, handler: PracticeModeStateHandler) {
