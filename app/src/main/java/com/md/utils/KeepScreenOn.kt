@@ -8,10 +8,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.md.SpacedRepeaterActivity
-import com.md.composeModes.Mode
-import com.md.viewmodel.TopModeFlowProvider
-import com.md.modesetters.TtsSpeaker
 import com.md.composeModes.CurrentNotePartManager
+import com.md.composeModes.Mode
+import com.md.composeModes.PracticeMode
+import com.md.composeModes.PracticeModeViewModel
+import com.md.modesetters.TtsSpeaker
+import com.md.viewmodel.TopModeFlowProvider
 import dagger.hilt.android.qualifiers.ActivityContext
 
 import dagger.hilt.android.scopes.ActivityScoped
@@ -20,6 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.time.Duration
 
@@ -46,6 +49,7 @@ class KeepScreenOn @Inject constructor(
     private val clickToKeepAwakeProvider: ClickToKeepAwakeProvider,
     private val topModeFlowProvider: TopModeFlowProvider,
     private val currentNotePartManager: CurrentNotePartManager,
+    private val practiceModeViewModel: PracticeModeViewModel,
 ) {
     val activity: SpacedRepeaterActivity by lazy {
         context as SpacedRepeaterActivity
@@ -60,17 +64,40 @@ class KeepScreenOn @Inject constructor(
     init {
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                topModeFlowProvider.modeModel.collect { mode ->
+                var wasRecordingFromPractice = false
+                combine(
+                    topModeFlowProvider.modeModel,
+                    practiceModeViewModel.practiceStateFlow,
+                ) { mode, practiceMode ->
+                    mode to practiceMode
+                }.collect { (mode, practiceMode) ->
                     val job = screenOnThenDelayThenIfNotCancelledOff
-                    if (mode != Mode.Practice && job != null) {
-                        job.cancel()
-                        screenOnThenDelayThenIfNotCancelledOff = null
-                        if (ENABLE_BRIGHTNESS_CONTROL) {
-                            restoreInitialBrightness()
-                        }
+                    if (mode != Mode.Practice) {
+                        wasRecordingFromPractice = false
+                        if (job != null) {
+                            job.cancel()
+                            screenOnThenDelayThenIfNotCancelledOff = null
+                            clickToKeepAwakeProvider.disableOneClickToStayAwakeMode()
+                            if (ENABLE_BRIGHTNESS_CONTROL) {
+                                restoreInitialBrightness()
+                            }
 
-                        // Avoid: BT press -> different top level mode -> Practice -> Dim
-                        dimScreenAfterBriefDelayMode = false
+                            // Avoid: BT press -> different top level mode -> Practice -> Dim
+                            dimScreenAfterBriefDelayMode = false
+                        }
+                    } else if (isRecordingPracticeMode(practiceMode)) {
+                        wasRecordingFromPractice = true
+                        // Suppress the "Click to stay awake." prompt & warning beeps while
+                        // recording from practice; cancel any in-flight warning/beep loop.
+                        clickToKeepAwakeProvider.disableOneClickToStayAwakeMode()
+                        if (job != null) {
+                            job.cancel()
+                            screenOnThenDelayThenIfNotCancelledOff = null
+                        }
+                        keepScreenOn(updatedDimScreenAfterBriefDelay = false)
+                    } else if (wasRecordingFromPractice) {
+                        wasRecordingFromPractice = false
+                        keepScreenOn(updatedDimScreenAfterBriefDelay = false)
                     }
                 }
             }
@@ -103,10 +130,16 @@ class KeepScreenOn @Inject constructor(
 
                 delay(DURATION_UNTIL_WARNING.toMillis())
 
-                // In staging mode (no active note), we don't want to show the "stay awake"
-                // alert, and we want to allow the screen to turn off naturally.
-                if (currentNotePartManager.noteStateFlow.value == null) {
+                // In staging mode (no active note) or while recording from practice, don't
+                // speak "Click to stay awake." or play warning beeps — just clear
+                // FLAG_KEEP_SCREEN_ON so the screen can turn off naturally.
+                if (shouldSuppressStayAwakeWarning(
+                        hasActiveNote = currentNotePartManager.noteStateFlow.value != null,
+                        practiceMode = practiceModeViewModel.practiceStateFlow.value,
+                    )
+                ) {
                     activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    cancel()
                     return@repeatOnLifecycle
                 }
 
@@ -118,6 +151,16 @@ class KeepScreenOn @Inject constructor(
                 clickToKeepAwakeProvider.enableOneClickToStayAwakeMode()
 
                 for (i in 1..DURATION_AFTER_WARNING_TO_SCREEN_OFF.seconds) {
+                    if (shouldSuppressStayAwakeWarning(
+                            hasActiveNote = currentNotePartManager.noteStateFlow.value != null,
+                            practiceMode = practiceModeViewModel.practiceStateFlow.value,
+                        )
+                    ) {
+                        clickToKeepAwakeProvider.disableOneClickToStayAwakeMode()
+                        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        cancel()
+                        return@repeatOnLifecycle
+                    }
                     tone.startTone(ToneGenerator.TONE_PROP_PROMPT,  /* durationMs = */ 100)
                     delay(Duration.ofSeconds(1).toMillis())
                 }
@@ -146,5 +189,13 @@ class KeepScreenOn @Inject constructor(
         private val DURATION_UNTIL_DARK = Duration.ofSeconds(3)
         private val DURATION_UNTIL_WARNING = Duration.ofSeconds(60)
         private val DURATION_AFTER_WARNING_TO_SCREEN_OFF = Duration.ofSeconds(60)
+
+        internal fun isRecordingPracticeMode(practiceMode: PracticeMode): Boolean =
+            practiceMode == PracticeMode.Recording || practiceMode == PracticeMode.RecordingFeedback
+
+        internal fun shouldSuppressStayAwakeWarning(
+            hasActiveNote: Boolean,
+            practiceMode: PracticeMode,
+        ): Boolean = !hasActiveNote || isRecordingPracticeMode(practiceMode)
     }
 }

@@ -161,17 +161,17 @@ class PracticeModeComposerManager @Inject constructor(
             onEnableRecordMode = {
                 activity.lifecycleScope.launch {
                     interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
-                    keepScreenOn.keepScreenOn()
                     activity.lowVolumeClickTone()
                     practiceModeViewModel.practiceStateFlow.value = PracticeMode.Recording
+                    keepScreenOn.keepScreenOn()
                 }
             },
             onDisabledRecordMode = {
                 activity.lifecycleScope.launch {
                     interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
-                    keepScreenOn.keepScreenOn()
                     activity.lowVolumeClickTone()
                     practiceModeViewModel.practiceStateFlow.value = PracticeMode.Practicing
+                    keepScreenOn.keepScreenOn()
                 }
             },
             onDeleteTap = {
@@ -483,6 +483,7 @@ class PracticeModeComposerManager @Inject constructor(
                         audioRecorderProvider = audioRecorderProvider,
                         oldQuestionTranscript = activeNote?.effectiveQuestionText,
                         oldAnswerTranscript = activeNote?.effectiveAnswerText,
+                        onInteraction = { keepScreenOn.keepScreenOn() },
                     )
                 }
 

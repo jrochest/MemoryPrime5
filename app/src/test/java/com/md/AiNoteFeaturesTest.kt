@@ -1,6 +1,7 @@
 package com.md
 
 import com.md.composeModes.OldNoteTranscriptContent
+import com.md.composeModes.PracticeMode
 import com.md.modesetters.DeckInfo
 import com.md.modesetters.PlaybackRepeatCoordinator
 import com.md.modesetters.PracticeModeStateHandler
@@ -10,6 +11,7 @@ import com.md.provider.AbstractNote
 import com.md.provider.Deck
 import com.md.provider.Note
 import com.md.receivers.TranscriptImportReceiver
+import com.md.utils.KeepScreenOn
 import com.md.workers.GeminiNoteWorker
 import org.json.JSONArray
 import org.json.JSONObject
@@ -324,5 +326,19 @@ class AiNoteFeaturesTest {
         assertTrue(both.hasContent)
         assertEquals("Q text", both.question)
         assertEquals("A text", both.answer)
+    }
+
+    @Test
+    fun keepScreenOn_suppressesStayAwakeWarningDuringPracticeRecordingAndStaging() {
+        assertTrue(KeepScreenOn.isRecordingPracticeMode(PracticeMode.Recording))
+        assertTrue(KeepScreenOn.isRecordingPracticeMode(PracticeMode.RecordingFeedback))
+        assertFalse(KeepScreenOn.isRecordingPracticeMode(PracticeMode.Practicing))
+        assertFalse(KeepScreenOn.isRecordingPracticeMode(PracticeMode.Marking))
+        assertFalse(KeepScreenOn.isRecordingPracticeMode(PracticeMode.Deleting))
+
+        assertTrue(KeepScreenOn.shouldSuppressStayAwakeWarning(hasActiveNote = true, practiceMode = PracticeMode.Recording))
+        assertTrue(KeepScreenOn.shouldSuppressStayAwakeWarning(hasActiveNote = true, practiceMode = PracticeMode.RecordingFeedback))
+        assertTrue(KeepScreenOn.shouldSuppressStayAwakeWarning(hasActiveNote = false, practiceMode = PracticeMode.Practicing))
+        assertFalse(KeepScreenOn.shouldSuppressStayAwakeWarning(hasActiveNote = true, practiceMode = PracticeMode.Practicing))
     }
 }

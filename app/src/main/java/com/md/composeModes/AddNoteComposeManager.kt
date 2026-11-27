@@ -224,6 +224,7 @@ fun AudioRecordForPart(
     audioRecorderProvider: Provider<AudioRecorder>,
     oldQuestionTranscript: String? = null,
     oldAnswerTranscript: String? = null,
+    onInteraction: () -> Unit = {},
 ) {
     val isRecording = remember { mutableStateOf(false) }
     val oldContent = OldNoteTranscriptContent.from(oldQuestionTranscript, oldAnswerTranscript)
@@ -250,6 +251,7 @@ fun AudioRecordForPart(
             ButtonDefaults.ContentPadding
         },
         onClick = {
+            onInteraction()
             if (!isRecording.value) {
                 if (notePart.pendingRecorder == null) {
                     val newRecorder = audioRecorderProvider.get()
