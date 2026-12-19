@@ -6,7 +6,7 @@ description: Review Memory Prime flashcards in ~/MemoryPrimePrivate against docs
 # Memory Prime Note Review Workflow (`review-notes`)
 
 Use this skill for both:
-- **Nightly unattended sync** (when the user plugs their Pixel into this Mac overnight): local incremental backup → `mlx-whisper` transcription → auto-apply revised transcripts + TTS → accumulate marked notes & diagnoses into `~/MemoryPrimePrivate/reviews/cumulative_report.md`.
+- **Nightly unattended sync** (when the user plugs their Pixel into this Mac overnight): local incremental backup → `mlx-whisper` transcription → auto-apply clean transcripts, fact-checks, light clarifications, subtle hints, and TTS → accumulate marked notes, feedback, and optional informational leech flags into `~/MemoryPrimePrivate/reviews/cumulative_report.md`.
 - **Interactive review & rule iteration** (when the user sits down every few days to discuss marked notes, edits, and `docs/note_rules.md` tweaks).
 
 ## Critical Privacy Rule
@@ -27,21 +27,18 @@ Use this skill for both:
      ```
 
 2. **Load Encoding Rules (Public + Private)**
-   Read **both** `docs/note_rules.md` (general audio-first flashcard rules) **and**, if present, `~/MemoryPrimePrivate/personal_note_rules.md` (personal learning goals, utility/cultural-literacy calibration, and leech retirement filter) before evaluating any notes:
-   - **Audio-First Clarity:** Front-load the domain/library in the first few words, keep questions crisp (≤ ~18 spoken words), preserve year anchors (`As of 2026, ...`), and keep spoken clozes (`blank`) clean.
-   - **Atomic Active Recall:** 1 specific question target; 1 specific answer or at most 2 tightly paired items (flag 3–5+ item lists). Prefer direct active-recall or contrastive prompts over weak Yes/No or True/False cards; explicitly contrast confusable technical siblings.
-   - **NATO Phonetic Mnemonics:** Words like *Alpha, Bravo, Charlie, Delta...* are intentional first-letter hints. Never remove or break first-letter correspondence with the answer words, and don't over-cue unambiguous questions with unnecessary new letter hints.
-   - **Hint scope (check every suggestion):** Never make a hint reveal more or less than the speaker said.
-     - *"Tango phrase"* → `(Hint: Tango phrase)`: multi-word, length unspecified. Never `(Hint: Tango)`, never extra initials or blanks.
-     - Blanks or a word count (`Tango [blank] [blank]`) only when explicitly spoken.
-     - *"Either Sierra or Lima"* → `(Hint: Sierra or Lima)`. Never spell out the candidate answer words.
-   - **Acronyms & Splits:** For commonly used acronyms, answer with **just the acronym** (not full expansion + acronym) and disambiguate the question (domain context and/or a clarifying hint like `(Hint: 4-letter Alpha acronym)` when multiple acronyms could match). **Only** emit a separate `"What does <ACRONYM> stand for?"` card in `"proposedSplits"` when the original note explicitly asks to understand/spell out the acronym or memorizing the expansion is genuinely essential — do **not** auto-generate expansion splits for routine/internal acronyms where simply saying the acronym is enough.
-   - **Session & ID-Cluster Context:** Inspect each note's `"sessionContext"` (same-session ±45m and ±5 ID neighbors in the same deck) to infer topic/library context and disambiguate vague prompts without inventing unsupported facts.
-   - **Leech & Esoterica Triage:** For high-lapse non-personal cards (`lapses >= 4`) or low-ROI esoterica/duplicates relative to `~/MemoryPrimePrivate/personal_note_rules.md`, either rewrite with sharper contrast/cue OR emit `"suggestRetire": true` + `"retireReason": "..."` so approved cards can be moved losslessly via `mp_review.py retire-to-deck` into an inactive retired deck (`Retired (saved) inactive`, never auto-deleted). **Never flag or move personal, family, or autobiographical memory cards** — always leave them untouched in their original deck.
-   - **On-Demand Subtle Hints & `[Ambiguous]` Feedback:** Always populate `"hint"` (a subtle, zero-spoiler 4–12 word retrieval nudge shown only if the user taps **Hint**; never contain any non-stopword or stem from `suggestedAnswer`, and complement rather than repeat any in-question NATO cue). Leave `"hint": ""` only for strict 50/50 binary choices or private numeric IDs. When a marked note carries `[Ambiguous]`, tighten its question directly with clarifying context, contrast, 3-option multiple choice (for open-ended numeric stats), or a concise phonetic/initialism/mnemonic cue so only one answer fits.
-   - **Fact-Checking, Automatic Music Detection & TTS Hygiene:** Verify uncertain factual claims via `search_web` (prefixing `"Fact-check: ..."` in `dubiousReason` when correcting errors, myths, or causal inversions). `mp_review.py prepare-wave` / `export` automatically run Apple's local `SoundAnalysis` music detector (`scripts/detect_music.swift`) on every `.m4a` clip and stamp `"questionMusicDetected"` / `"questionMusicConfidence"` (`"high"` / `"medium"`) into each chunk. **Only preserve original audio for music when music/song/melody recognition is the actual focus of the card** (typically naming a song and/or artist, or a sung/hummed melody) by setting `"useTtsForQuestion": false` (or `"useTtsForAnswer": false`). **Do NOT keep original audio for incidental background music** (e.g., notes recorded at the gym/treadmill or with radio/TV in the background on a non-music topic) — verify if unsure, keep clean TTS enabled, and set `"notMusicConfirmed": true` so `mp_review.py audit` and `merge` do not force original audio back on. Also inspect garbled/clipped `.m4a` files via `to-wav` + `read_file`, keep original audio for sound effects / native foreign-language clips / pronunciation contrasts / unrecoverable audio, and never leave raw `ALL_CAPS_UNDERSCORE` identifiers or swallowed code symbols in TTS text (spell out e.g. `"string pipe number."`, `"as View, question mark."`).
+   Read **both** `docs/note_rules.md` (general audio-first transcription & fact-check rules) **and**, if present, `~/MemoryPrimePrivate/personal_note_rules.md` (personal preferences) before evaluating any notes:
+   - **Ownership boundary (critical):** The **user** owns adding/splitting new notes and retiring/removing notes. **Never** emit `proposedSplits` or `suggestRetire`, and **never** move notes between decks or strip items out of the user's answers.
+   - **High-Quality Clean Verbatim Transcripts + Slight Clarifications Only:** Fix Whisper mishearings (cross-check audio via `mp_review.py to-wav` + `read_file` when garbled), remove verbal stumbles/filler/repeats, fix punctuation/capitalization, and add slight clarifications or domain prefixes (from session/cluster context) only when genuinely helpful for clarity/disambiguation. Do **not** rewrite cards wholesale, alter Yes/No answers into different questions/answers, invent multiple-choice brackets on ordinary conceptual cards, or change the user's answer. However, for **statistical percentages or numerical magnitudes** where open-ended recall feels ambiguous in audio, prefer a 3-option order-of-magnitude or bracketed multiple-choice prompt over both a 50/50 binary guess and a completely unconstrained number prompt.
+   - **Acronyms & Multi-Item Answers As Spoken:** Preserve acronyms, expansions, and multi-item answers faithfully as the user spoke them. Do not force acronym-only answers, do not add unrequested acronym expansions (e.g., *MRSA* stays *MRSA*), and do not drop items from lists.
+   - **Rigorous Fact-Checking:** Verify uncertain factual claims via `search_web` (prefixing `"Fact-check: ..."` in `dubiousReason` when correcting errors, myths, wrong attributions, or inverted cause-and-effect so *"X caused risk Y"* is never inverted into *"risk Y required X"*). Never fabricate or overwrite private personal facts. If the user questions an internal/proprietary work fact, tag it **`Verify at work`** in the report rather than guessing from public sources.
+   - **NATO Phonetic Mnemonics & Hint Scope:** Preserve spoken NATO first-letter cues (`(Hint: Alpha, Bravo)`) and exact hint scope (`"Tango phrase"` → `(Hint: Tango phrase)`, `"Either Sierra or Lima"` → `(Hint: Sierra or Lima)`, blanks only if explicitly spoken). When a single-letter NATO cue collides with an obvious synonym or sibling concept in the same domain, explicitly exclude the colliding word (`"besides X"` / `"not X"`) in the question. Don't add unsolicited letter hints.
+   - **Session & ID-Cluster Context:** Inspect each note's `"sessionContext"` (same-session ±45m and ±5 ID neighbors in the same deck) to disambiguate Whisper mishearings and infer topic/library context without inventing unsupported facts.
+   - **Informational Leech Flagging (Optional Awareness Only):** For high-lapse non-personal cards (`lapses >= 4`), focus first on fixing any transcription errors or missing disambiguating context; you may optionally set `"flagLeech": true` + `"leechReason": "..."` so the user sees it in the cumulative report and can decide what to do. **Never** flag personal/family cards or move/retire anything automatically.
+   - **On-Demand Subtle Hints & `[Ambiguous]` Feedback:** Always populate `"hint"` (a subtle, zero-spoiler 4–12 word retrieval nudge shown only if the user taps **Hint**; never contain any non-stopword or stem from `suggestedAnswer`, and complement rather than repeat any in-question NATO cue). Leave `"hint": ""` only for strict 50/50 binary choices or private numeric IDs. When a marked note carries `[Ambiguous]`, add brief clarifying context or contrast without changing the user's target answer.
+   - **Automatic Music Detection, Per-Part TTS Locales & TTS Hygiene:** `mp_review.py prepare-wave` / `export` automatically run Apple's local `SoundAnalysis` music detector (`scripts/detect_music.swift`) on every `.m4a` clip and stamp `"questionMusicDetected"` / `"questionMusicConfidence"` (`"high"` / `"medium"`) into each chunk. **Only preserve original audio for music when music/song/melody recognition is the actual focus of the card** (typically naming a song and/or artist, or a sung/hummed melody) by setting `"useTtsForQuestion": false` (or `"useTtsForAnswer": false`). **Do NOT keep original audio for incidental background music** (e.g., gym/treadmill or background radio/TV on a non-music topic) — verify if unsure, keep clean TTS enabled, and set `"notMusicConfirmed": true` so `mp_review.py audit` and `merge` do not force original audio back on. **Foreign-language sides & per-part TTS locales (`questionLocale` / `answerLocale`):** Each note part (Question or Answer) supports **at most one** BCP-47 locale tag (e.g., `"es"`, `"ja"`, `"fr"`, `"de"`; blank/`""` for English — never mix two languages on one side). When an entire Question or Answer side is in a single non-English language and doesn't rely on preserving a specific native/other voice recording, tag it with `"questionLocale"` / `"answerLocale"` and keep TTS enabled so Android's 3-slot lazy TTS pool (English + sticky lazy Spanish + ephemeral lazy 3rd locale) pronounces it natively. Still keep original audio (`"useTtsForQuestion": false` / `"useTtsForAnswer": false`) for other/native voice recordings worth preserving, mixed-language pronunciation clips, sound effects, pronunciation contrasts, or unrecoverable audio, and never leave raw `ALL_CAPS_UNDERSCORE` identifiers or swallowed code symbols in TTS text (spell out e.g. `"string pipe number."`, `"as View, question mark."`).
 
-3. **Transcribe & Push Any Voice Feedback Memos (`mlx-whisper large-v3-turbo`)**
+3. **Transcribe Voice Feedback Memos (`mlx-whisper large-v3-turbo`) & Auto-Act on Clear Feedback**
    ```bash
    /Users/jacobrochester/StudioProjects/MemoryPrime5/.venv/bin/python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mac_transcriber.py transcribe-feedback --engine mlx --output ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
    ```
@@ -49,6 +46,8 @@ Use this skill for both:
      ```bash
      python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mac_transcriber.py push --physical-only --json ~/MemoryPrimePrivate/reviews/feedback_audio_push.json
      ```
+   - **Push any staged interactive fix payload** (if e.g. `~/MemoryPrimePrivate/reviews/pixel_fix_pending.json` exists from an unplugged interactive review, push it via `mac_transcriber.py push --physical-only`, verify via `sync-backup`, and archive/rename it so it isn't re-pushed).
+   - **Act directly on clear voice/text feedback on active marked notes:** After harvesting marked notes (`mp_review.py pull-feedback`), inspect any active marked note carrying a voice feedback transcript (`ai_feedback_audio_transcript`) or `'Why?'` text note (`ai_feedback`). Whenever the user's request is clear and unambiguous (e.g., changing a target term/answer, adding `"besides X"` or a NATO hint, switching a statistical card to multiple choice, or toggling TTS/original audio), **apply the fix immediately** via a targeted JSON payload (`"forceUpdate": true, "clearMarkedForReview": true`), push it to the physical phone, verify with `sync-backup`, and log what was auto-applied. Only leave a marked note open in `action_report.md` when the feedback is ambiguous, asks to **`Verify at work`** (internal/proprietary fact), or proposes a general rule change.
 
 4. **Pipelined 500-Note Queue Export, `mlx-whisper` Transcription & Parallel `run_workflow` Review (5 Waves × 100 Notes)**
    - Export up to **500** unreviewed notes in **active review-queue order** (`--order queue` puts brand-new `grade < 2` acquisition cards first, followed by overdue cards in practice order across active decks) into 100-note wave files:
@@ -75,14 +74,14 @@ Use this skill for both:
      3. Simultaneously launch Wave `w`'s parallel 4-agent review workflow via `run_workflow`:
         - `ScriptPath`: `/Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/review_wave_workflow.py`
         - `Args`: `{"batch_id": "nightly_<YYYYMMDD>", "batch_dir": "/Users/jacobrochester/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>", "wave": <w>, "chunk_nums": <chunkNums from prepare-wave>}`
-     - Wait reactively for background tasks/workflows to finish (never poll in a loop). Each worker agent reads `docs/note_rules.md` + `~/MemoryPrimePrivate/personal_note_rules.md`, fact-checks with `search_web`, inspects garbled/music `.m4a` clips via `read_file` (or sibling notes via `mp_review.py neighbors`), writes `reviewed_chunk_XXX.json` with required `"hint"` cues, and validates its chunk with `mp_review.py audit --batch-id nightly_<YYYYMMDD> --chunk <N>` before finishing.
+     - Wait reactively for background tasks/workflows to finish (never poll in a loop). Each worker agent reads `docs/note_rules.md` + `~/MemoryPrimePrivate/personal_note_rules.md`, fact-checks with `search_web`, inspects garbled/music `.m4a` clips via `to-wav` + `read_file` (or sibling notes via `mp_review.py neighbors`), writes `reviewed_chunk_XXX.json` with required `"hint"` cues, and validates its chunk with `mp_review.py audit --batch-id nightly_<YYYYMMDD> --chunk <N>` before finishing.
    - **Full-batch audit, merge (`--tts-all`), and push:**
      1. Once all wave workflows finish, run the full batch audit:
         ```bash
         python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mp_review.py audit --batch-id nightly_<YYYYMMDD>
         ```
         Fix any reported error in the corresponding `reviewed_chunk_XXX.json` and re-run until `AUDIT PASS`.
-     2. Merge with `--tts-all` (normalizes TTS + subtle hints across all reviewed notes while honoring explicit `useTtsForQuestion/Answer: false` overrides, preserving original `.m4a` files and transcripts, collecting `proposedSplits` / `retireCandidates`, and never overwriting manually locked notes unless re-marked):
+     2. Merge with `--tts-all` (normalizes TTS + subtle hints across all reviewed notes while honoring explicit `useTtsForQuestion/Answer: false` overrides, preserving original `.m4a` files and transcripts, collecting optional `flagged_leeches.json`, and never overwriting manually locked notes unless re-marked):
         ```bash
         python3 /Users/jacobrochester/StudioProjects/MemoryPrime5/scripts/mp_review.py merge \
           --batch-id nightly_<YYYYMMDD> --tts-all \
@@ -101,7 +100,7 @@ Use this skill for both:
      python3 scripts/mp_review.py pull-feedback --db ~/MemoryPrimePrivate/device_data/files/com.md.MemoryPrime/memory_droid.db
      ```
    - Inspect any newly marked notes / feedback. Write a diagnosis JSON (strictly under `~/MemoryPrimePrivate/reviews/`, e.g. `nightly_<YYYYMMDD>_diagnoses.json`) with proposed fixes and generic rule-tweak ideas — **do NOT edit `docs/note_rules.md` unattended; wait for the user's OK during interactive review.**
-   - Update the cumulative Markdown report (passing `--splits-json` / `--retire-json` if generated by `merge`):
+   - Update the cumulative Markdown report (passing `--leeches-json` if `flagged_leeches.json` was generated by `merge`):
      ```bash
      python3 scripts/mp_review.py update-report \
        --db ~/MemoryPrimePrivate/device_data/files/com.md.MemoryPrime/memory_droid.db \
@@ -109,24 +108,23 @@ Use this skill for both:
        --transcribed <N> --reviewed <N> --auto-applied <N> \
        --backup-path ~/MemoryPrimePrivate/backups/pixel_memory_droid_<YYYYMMDD>.db \
        [--diagnosis-json ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>_diagnoses.json] \
-       [--splits-json ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>/proposed_splits.json] \
-       [--retire-json ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>/retire_candidates.json]
+       [--leeches-json ~/MemoryPrimePrivate/reviews/nightly_<YYYYMMDD>/flagged_leeches.json]
      ```
 
 ## Mode B: Interactive Review & Rule Iteration (With the User)
 
 When the user asks to review their marked notes or cumulative report:
 1. If the phone is connected (`adb devices -l`), refresh the DB first (`python3 scripts/mp_review.py pull-feedback --physical-only --update-local-db` and `python3 scripts/mp_review.py update-report`).
-2. Read `~/MemoryPrimePrivate/reviews/cumulative_report.md` and walk through:
+2. Read `~/MemoryPrimePrivate/reviews/action_report.md` (the big, bold, action-only view — generated automatically alongside `cumulative_report.md`) and walk through:
    - Every **Marked** note (showing original transcript, current AI Q/A, `"Why?"` note, session context, and proposed fix — and listen/re-transcribe with `mlx-whisper` if the raw transcript looks wrong).
-   - Any **Proposed Split / New Cards** and **Candidates to Retire / Delete**.
+   - Any **Flagged Leeches** (strictly informational — let the user decide if they want to edit, split, or remove any themselves).
    - Any on-device edits or dismissals that reveal a rule gap.
 3. **Wait for the user's OK before editing rules.** Present a short numbered list of proposed rule updates with generic examples. Once approved, update:
    - `docs/note_rules.md` (general audio-first rules — keep generic)
-   - `~/MemoryPrimePrivate/personal_note_rules.md` (personal goals, domain calibration, leech criteria — kept strictly outside Git)
+   - `~/MemoryPrimePrivate/personal_note_rules.md` (personal preferences — kept strictly outside Git)
    - `app/src/main/java/com/md/workers/GeminiConfigStore.kt` (`DEFAULT_RULES`)
    - `.agents/skills/review-notes/SKILL.md` (if checklist-level)
-4. Push any agreed per-note fixes with `mp_review.py merge --clear-marked` (setting `"useTtsForQuestion": false, "useTtsForAnswer": false` for any note the user wants back on original voice, and `"forceUpdate": true` if needed) + `mac_transcriber.py push`. For any approved **Proposed Split / New Cards**, build a TTS-only insert payload via `python3 scripts/mp_review.py approve-splits [--indices 1,2]` and push it via `mac_transcriber.py push` (`TranscriptImportReceiver` inserts them directly as TTS-only cards in the source deck and deduplicates automatically).
+4. Push any agreed per-note fixes with `mp_review.py merge --clear-marked` (setting `"useTtsForQuestion": false, "useTtsForAnswer": false` for any note the user wants back on original voice, and `--force-update` if needed) + `mac_transcriber.py push`.
 5. Once the user is done reviewing the report, archive and reset it:
    ```bash
    python3 scripts/mp_review.py clear-report

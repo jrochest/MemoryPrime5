@@ -15,6 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.md.AudioPlayer
+import com.md.modesetters.NoteLocale
 import com.md.provider.AbstractNote
 import com.md.provider.Note
 import kotlinx.coroutines.Dispatchers
@@ -178,7 +179,9 @@ class GeminiNoteWorker(
         val dubiousReason: String,
         val suggestedQuestion: String,
         val suggestedAnswer: String,
-        val hint: String = ""
+        val hint: String = "",
+        val questionLocale: String = "",
+        val answerLocale: String = "",
     )
 
     private sealed class AudioEvalOutcome {
@@ -497,11 +500,13 @@ $rules
                 JSONObject()
                     .put("questionTranscript", JSONObject().put("type", "string").put("description", "Clean, accurate transcript of the question audio."))
                     .put("answerTranscript", JSONObject().put("type", "string").put("description", "Clean, accurate transcript of the answer audio."))
-                    .put("isDubious", JSONObject().put("type", "boolean").put("description", "True if the note violates the 1-2 item rule, is ambiguous, has unclear audio, or can be phrased much more cleanly."))
+                    .put("isDubious", JSONObject().put("type", "boolean").put("description", "True if the note has a factual error (prefix dubiousReason with 'Fact-check: '), Whisper/audio issue, unclear wording needing slight clarification, or TTS pronunciation issue."))
                     .put("dubiousReason", JSONObject().put("type", "string").put("description", "Concise explanation of why the note was flagged or improved (empty string if not dubious)."))
-                    .put("suggestedQuestion", JSONObject().put("type", "string").put("description", "Improved question wording (preserving any NATO phonetic first-letter hints), or the clean questionTranscript if no change is needed."))
-                    .put("suggestedAnswer", JSONObject().put("type", "string").put("description", "Improved concise 1-2 item answer wording, or the clean answerTranscript if no change is needed."))
+                    .put("suggestedQuestion", JSONObject().put("type", "string").put("description", "Clean verbatim question transcript with at most slight clarification/disambiguation (preserving any NATO phonetic first-letter hints and original question type), or the clean questionTranscript if no change is needed."))
+                    .put("suggestedAnswer", JSONObject().put("type", "string").put("description", "Clean verbatim answer transcript preserving all spoken items and acronyms as spoken (only fixing audio mishearings, verbal filler, TTS pronunciation, or verified factual errors), or the clean answerTranscript if no change is needed."))
                     .put("hint", JSONObject().put("type", "string").put("description", "Optional short, subtle on-demand retrieval hint (<= 10 words) that jogs memory without giving the answer away; shown only if the learner taps Hint (empty string if none fits)."))
+                    .put("questionLocale", JSONObject().put("type", "string").put("description", "Single BCP-47 locale tag ONLY if the entire Question side is in one non-English language for native TTS (e.g. 'es', 'ja', 'fr', 'de'); empty string '' for English or mixed-language sides."))
+                    .put("answerLocale", JSONObject().put("type", "string").put("description", "Single BCP-47 locale tag ONLY if the entire Answer side is in one non-English language for native TTS (e.g. 'es', 'ja', 'fr', 'de'); empty string '' for English or mixed-language sides."))
             )
             .put(
                 "required",
@@ -513,6 +518,8 @@ $rules
                     .put("suggestedQuestion")
                     .put("suggestedAnswer")
                     .put("hint")
+                    .put("questionLocale")
+                    .put("answerLocale")
             )
 
         val generationConfig = JSONObject()
@@ -570,7 +577,9 @@ $rules
                 dubiousReason = parsed.optString("dubiousReason", "").trim(),
                 suggestedQuestion = parsed.optString("suggestedQuestion", "").trim(),
                 suggestedAnswer = parsed.optString("suggestedAnswer", "").trim(),
-                hint = parsed.optString("hint", "").trim()
+                hint = parsed.optString("hint", "").trim(),
+                questionLocale = NoteLocale.normalize(parsed.optString("questionLocale", "")),
+                answerLocale = NoteLocale.normalize(parsed.optString("answerLocale", "")),
             )
         )
     }
@@ -626,7 +635,13 @@ $rules
             if (eval.hint.isNotEmpty()) {
                 values.put(AbstractNote.AI_HINT, eval.hint)
             }
-            val newStatus = if (shouldFlagForReview) {
+            if (eval.questionLocale.isNotEmpty()) {
+                values.put(AbstractNote.QUESTION_LOCALE, eval.questionLocale)
+            }
+            if (eval.answerLocale.isNotEmpty()) {
+                values.put(AbstractNote.ANSWER_LOCALE, eval.answerLocale)
+            }
+            val newStatus = if (shouldFlagForReview || eval.questionLocale.isNotEmpty() || eval.answerLocale.isNotEmpty()) {
                 AbstractNote.AI_STATUS_APPROVED
             } else {
                 AbstractNote.AI_STATUS_NONE

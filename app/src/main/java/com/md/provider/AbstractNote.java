@@ -86,6 +86,10 @@ public class AbstractNote {
 	public static final String AI_FEEDBACK_AUDIO = "ai_feedback_audio";
 	/** Transcript of {@link #AI_FEEDBACK_AUDIO}, populated on sync or review. */
 	public static final String AI_FEEDBACK_AUDIO_TRANSCRIPT = "ai_feedback_audio_transcript";
+	/** Optional single BCP-47 TTS locale tag for the Question side (e.g. "es", "ja", "fr"); blank/null = default English. */
+	public static final String QUESTION_LOCALE = "question_locale";
+	/** Optional single BCP-47 TTS locale tag for the Answer side (e.g. "es", "ja", "fr"); blank/null = default English. */
+	public static final String ANSWER_LOCALE = "answer_locale";
 
 	public static final int AI_STATUS_NONE = 0;
 	public static final int AI_STATUS_PENDING = 1;
@@ -140,6 +144,8 @@ public class AbstractNote {
 	protected String aiHint;
 	protected String aiFeedbackAudio;
 	protected String aiFeedbackAudioTranscript;
+	protected String questionLocale;
+	protected String answerLocale;
 
 	public long getMarkedForReviewAt() {
 		return markedForReviewAt;
@@ -183,6 +189,22 @@ public class AbstractNote {
 
 	public void setAiFeedbackAudioTranscript(String aiFeedbackAudioTranscript) {
 		this.aiFeedbackAudioTranscript = aiFeedbackAudioTranscript;
+	}
+
+	public String getQuestionLocale() {
+		return questionLocale;
+	}
+
+	public void setQuestionLocale(String questionLocale) {
+		this.questionLocale = questionLocale;
+	}
+
+	public String getAnswerLocale() {
+		return answerLocale;
+	}
+
+	public void setAnswerLocale(String answerLocale) {
+		this.answerLocale = answerLocale;
 	}
 
 	public String getAiFeedback() {

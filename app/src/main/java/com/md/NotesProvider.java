@@ -32,7 +32,7 @@ public class NotesProvider extends ContentProvider {
 
 	private static final String TAG = "DbInteraction";
 
-	private static final int DATABASE_VERSION = 34;
+	private static final int DATABASE_VERSION = 35;
 	public static final String NOTES_TABLE_NAME = "notes";
 	public static final String DECKS_TABLE_NAME = "decks";
 	public static final String REPS_TABLE_NAME = "reps";
@@ -110,7 +110,9 @@ public class NotesProvider extends ContentProvider {
 						+ AbstractNote.MARKED_FOR_REVIEW_AT + " INTEGER DEFAULT 0, "
 						+ AbstractNote.AI_HINT + " TEXT, "
 						+ AbstractNote.AI_FEEDBACK_AUDIO + " TEXT, "
-						+ AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT + " TEXT "
+						+ AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT + " TEXT, "
+						+ AbstractNote.QUESTION_LOCALE + " TEXT, "
+						+ AbstractNote.ANSWER_LOCALE + " TEXT "
 						+ ");");
 			} catch (Exception e) {
 				String message = e.getMessage();
@@ -337,6 +339,21 @@ public class NotesProvider extends ContentProvider {
 					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_HINT + " TEXT",
 					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_FEEDBACK_AUDIO + " TEXT",
 					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT + " TEXT"
+				};
+				for (String sql : alterStatements) {
+					try {
+						db.execSQL(sql);
+					} catch (Exception e) {
+						System.out.println(e.getMessage());
+					}
+				}
+			}
+
+			if (oldVersion == 34) {
+				oldVersion++;
+				String[] alterStatements = new String[] {
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.QUESTION_LOCALE + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.ANSWER_LOCALE + " TEXT"
 				};
 				for (String sql : alterStatements) {
 					try {
@@ -615,6 +632,8 @@ public class NotesProvider extends ContentProvider {
 		sMDProjectionMap.put(AbstractNote.AI_HINT, AbstractNote.AI_HINT);
 		sMDProjectionMap.put(AbstractNote.AI_FEEDBACK_AUDIO, AbstractNote.AI_FEEDBACK_AUDIO);
 		sMDProjectionMap.put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT);
+		sMDProjectionMap.put(AbstractNote.QUESTION_LOCALE, AbstractNote.QUESTION_LOCALE);
+		sMDProjectionMap.put(AbstractNote.ANSWER_LOCALE, AbstractNote.ANSWER_LOCALE);
 
 		// Support for Live Folders.
 		sLiveFolderProjectionMap = new HashMap<>();

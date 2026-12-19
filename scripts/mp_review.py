@@ -28,6 +28,7 @@ REVIEWED_IDS_FILE = os.path.join(REVIEWS_DIR, "reviewed_ids.json")
 FEEDBACK_STATE_FILE = os.path.join(REVIEWS_DIR, "feedback_state.json")
 CUMULATIVE_STATE_FILE = os.path.join(REVIEWS_DIR, "cumulative_state.json")
 CUMULATIVE_REPORT_FILE = os.path.join(REVIEWS_DIR, "cumulative_report.md")
+ACTION_REPORT_FILE = os.path.join(REVIEWS_DIR, "action_report.md")
 LATEST_DEVICE_DB = os.path.join(REVIEWS_DIR, "latest_device.db")
 DEFAULT_PUSH_JSON = os.path.join(PRIVATE_DATA_DIR, "update_transcripts.json")
 
@@ -225,11 +226,80 @@ def current_days_since_start() -> int:
     return int(((int(time.time() * 1000) - REVIEW_START_EPOCH_MS) // 1000) // 86400)
 
 
+def normalize_note_locale(raw) -> tuple[str, bool]:
+    """
+    Normalizes a single-part BCP-47 locale tag matching NoteLocale.normalize() on Android.
+    Returns (normalized_tag, is_valid). Blank/default/en/en-US normalize to ("", True).
+    Mixed or malformed values (e.g. "en, es") return ("", False).
+    """
+    if raw is None:
+        return "", True
+    if not isinstance(raw, str):
+        return "", False
+    trimmed = raw.strip()
+    if not trimmed:
+        return "", True
+    if any(ch.isspace() or ch in ",;/|" for ch in trimmed):
+        return "", False
+
+    aliases = {
+        "default": "",
+        "english": "",
+        "spanish": "es",
+        "espanol": "es",
+        "español": "es",
+        "japanese": "ja",
+        "french": "fr",
+        "german": "de",
+        "italian": "it",
+        "portuguese": "pt",
+        "chinese": "zh",
+        "mandarin": "zh",
+        "korean": "ko",
+        "russian": "ru",
+        "arabic": "ar",
+        "hindi": "hi",
+        "latin": "la",
+    }
+    lower = trimmed.lower()
+    if lower in aliases:
+        return aliases[lower], True
+
+    parts = [p for p in trimmed.replace("_", "-").split("-") if p]
+    if not parts or len(parts) > 3:
+        return "", False
+
+    lang = parts[0].lower()
+    if not re.match(r"^[a-z]{2,3}$", lang) or lang == "und":
+        return "", False
+
+    script = None
+    region = None
+    for token in parts[1:]:
+        if script is None and region is None and re.match(r"^[a-zA-Z]{4}$", token):
+            script = token.capitalize()
+        elif region is None and re.match(r"^([a-zA-Z]{2}|[0-9]{3})$", token):
+            region = token.upper()
+        else:
+            return "", False
+
+    if lang == "en" and script is None and region in (None, "US"):
+        return "", True
+
+    out = [lang]
+    if script:
+        out.append(script)
+    if region:
+        out.append(region)
+    return "-".join(out), True
+
+
 def cmd_export(args):
     conn = open_db_readonly()
     cols = get_table_columns(conn, "notes")
     has_ai_reviewed_at = "ai_reviewed_at" in cols
     has_tts_cols = "use_tts_for_question" in cols and "ai_suggestion_status" in cols
+    has_locale_cols = "question_locale" in cols and "answer_locale" in cols
 
     deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
     deck_map = {str(r["_id"]): (r["name"] or f"Deck #{r['_id']}") for r in deck_rows}
@@ -256,6 +326,8 @@ def cmd_export(args):
         select_cols.append("ai_reviewed_at")
     if has_tts_cols:
         select_cols.extend(["ai_suggestion_status", "use_tts_for_question", "use_tts_for_answer"])
+    if has_locale_cols:
+        select_cols.extend(["question_locale", "answer_locale"])
 
     deck_filter = (args.deck or "").strip().lower()
 
@@ -376,22 +448,28 @@ def cmd_export(args):
 
         rec_ts = parse_audio_timestamp_ms(row["question"]) or parse_audio_timestamp_ms(row["answer"])
         target_specs.append((n_id, cat_str, rec_ts))
-        exported_notes.append(
-            {
-                "id": n_id,
-                "deck": deck_name,
-                "recordedAt": fmt_epoch_ms(rec_ts or 0) if rec_ts else None,
-                "questionTranscript": q_trans.strip(),
-                "answerTranscript": a_trans.strip(),
-                "questionTranscriptModel": q_model,
-                "answerTranscriptModel": a_model,
-                "grade": int(row["grade"]) if str(row["grade"] or "").isdigit() else 0,
-                "lapses": int(row["lapses"] or 0),
-                "intervalDays": int(row["next_rep"] or 0) - int(row["last_rep"] or 0),
-                "hasQuestionAudio": bool((row["question"] or "").strip()),
-                "hasAnswerAudio": bool((row["answer"] or "").strip()),
-            }
-        )
+        note_entry = {
+            "id": n_id,
+            "deck": deck_name,
+            "recordedAt": fmt_epoch_ms(rec_ts or 0) if rec_ts else None,
+            "questionTranscript": q_trans.strip(),
+            "answerTranscript": a_trans.strip(),
+            "questionTranscriptModel": q_model,
+            "answerTranscriptModel": a_model,
+            "grade": int(row["grade"]) if str(row["grade"] or "").isdigit() else 0,
+            "lapses": int(row["lapses"] or 0),
+            "intervalDays": int(row["next_rep"] or 0) - int(row["last_rep"] or 0),
+            "hasQuestionAudio": bool((row["question"] or "").strip()),
+            "hasAnswerAudio": bool((row["answer"] or "").strip()),
+        }
+        if has_locale_cols:
+            q_loc, _ = normalize_note_locale(row["question_locale"])
+            a_loc, _ = normalize_note_locale(row["answer_locale"])
+            if q_loc:
+                note_entry["questionLocale"] = q_loc
+            if a_loc:
+                note_entry["answerLocale"] = a_loc
+        exported_notes.append(note_entry)
         if len(exported_notes) >= args.limit:
             break
 
@@ -471,13 +549,13 @@ def cmd_merge(args):
     required_keys = {"id", "isDubious", "dubiousReason", "suggestedQuestion", "suggestedAnswer"}
 
     merged_payload = []
-    proposed_splits = []
-    retire_candidates = []
+    flagged_leeches = []
     reviewed_ids = load_reviewed_ids()
     applied_count = 0
     pending_count = 0
     clean_count = 0
     auto_music_protected = 0
+    locale_tagged_count = 0
 
     for rf in reviewed_files:
         with open(rf, "r") as f:
@@ -563,11 +641,21 @@ def cmd_merge(args):
             }
             if args.clear_marked or item.get("clearMarkedForReview"):
                 entry["clearMarkedForReview"] = True
-            if item.get("forceUpdate"):
+            if getattr(args, "force_update", False) or item.get("forceUpdate"):
                 entry["forceUpdate"] = True
             hint_val = item.get("aiHint") if "aiHint" in item else item.get("hint")
             if hint_val is not None:
                 entry["aiHint"] = str(hint_val).strip()
+            has_q_loc = "questionLocale" in item
+            has_a_loc = "answerLocale" in item
+            if has_q_loc:
+                norm_q_loc, _ = normalize_note_locale(item.get("questionLocale"))
+                entry["questionLocale"] = norm_q_loc
+            if has_a_loc:
+                norm_a_loc, _ = normalize_note_locale(item.get("answerLocale"))
+                entry["answerLocale"] = norm_a_loc
+            if entry.get("questionLocale") or entry.get("answerLocale"):
+                locale_tagged_count += 1
 
             t_over = transcripts_override.get(n_id)
             if t_over:
@@ -585,34 +673,15 @@ def cmd_merge(args):
                         entry[key] = t_over[key]
 
             merged_payload.append(entry)
-            raw_splits = item.get("proposedSplits")
-            if isinstance(raw_splits, list):
-                for sp in raw_splits:
-                    if not isinstance(sp, dict):
-                        continue
-                    sp_q = str(sp.get("question") or "").strip()
-                    sp_a = str(sp.get("answer") or "").strip()
-                    if sp_q and sp_a:
-                        proposed_splits.append(
-                            {
-                                "sourceNoteId": n_id,
-                                "deck": orig.get("deck") or "",
-                                "question": sp_q,
-                                "answer": sp_a,
-                                "hint": str(sp.get("hint") or sp.get("aiHint") or "").strip(),
-                                "reason": str(sp.get("reason") or "").strip(),
-                                "batchId": args.batch_id,
-                            }
-                        )
-            if item.get("suggestRetire"):
-                retire_candidates.append(
+            if item.get("flagLeech"):
+                flagged_leeches.append(
                     {
                         "id": n_id,
                         "deck": orig.get("deck") or "",
                         "lapses": int(orig.get("lapses") or 0),
-                        "question": orig_q,
-                        "answer": orig_a,
-                        "reason": str(item.get("retireReason") or reason or "Low-ROI / chronic leech").strip(),
+                        "question": suggested_q or orig_q,
+                        "answer": suggested_a or orig_a,
+                        "reason": str(item.get("leechReason") or reason or "Chronic lapses (for your review)").strip(),
                         "batchId": args.batch_id,
                     }
                 )
@@ -630,16 +699,11 @@ def cmd_merge(args):
     save_reviewed_ids(reviewed_ids)
 
     written_paths = [batch_payload_path]
-    if proposed_splits:
-        splits_path = os.path.join(batch_dir, "proposed_splits.json")
-        with open(splits_path, "w") as f:
-            json.dump(proposed_splits, f, indent=2)
-        written_paths.append(splits_path)
-    if retire_candidates:
-        retire_path = os.path.join(batch_dir, "retire_candidates.json")
-        with open(retire_path, "w") as f:
-            json.dump(retire_candidates, f, indent=2)
-        written_paths.append(retire_path)
+    if flagged_leeches:
+        leeches_path = os.path.join(batch_dir, "flagged_leeches.json")
+        with open(leeches_path, "w") as f:
+            json.dump(flagged_leeches, f, indent=2)
+        written_paths.append(leeches_path)
     if args.output:
         out_path = os.path.expanduser(args.output)
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
@@ -653,11 +717,12 @@ def cmd_merge(args):
         written_paths.append(DEFAULT_PUSH_JSON)
 
     extra_music = f", auto_music_protected={auto_music_protected}" if auto_music_protected else ""
+    extra_locale = f", locale_tagged={locale_tagged_count}" if locale_tagged_count else ""
     print(
         f"Merged {len(merged_payload)} reviewed notes "
         f"(auto_applied_tts={applied_count}, pending={pending_count}, clean={clean_count}, "
-        f"proposed_splits={len(proposed_splits)}, retire_candidates={len(retire_candidates)}"
-        f"{extra_music}, model={args.model})."
+        f"flagged_leeches={len(flagged_leeches)}"
+        f"{extra_music}{extra_locale}, model={args.model})."
     )
     for p in written_paths:
         print(f"Wrote: {p}")
@@ -846,9 +911,11 @@ def decision_signature(
     final_a: str,
     ai_hint: str = "",
     feedback_audio: str = "",
+    q_locale: str = "",
+    a_locale: str = "",
 ) -> str:
     payload = json.dumps(
-        [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio],
+        [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio, q_locale, a_locale],
         separators=(",", ":"),
         ensure_ascii=True,
     )
@@ -876,6 +943,7 @@ def load_cumulative_state() -> dict:
             "diagnosesById": {},
             "proposedSplits": [],
             "retireCandidates": {},
+            "flaggedLeeches": {},
             "ruleProposals": [],
         }
     with open(CUMULATIVE_STATE_FILE, "r") as f:
@@ -885,6 +953,7 @@ def load_cumulative_state() -> dict:
     data.setdefault("diagnosesById", {})
     data.setdefault("proposedSplits", [])
     data.setdefault("retireCandidates", {})
+    data.setdefault("flaggedLeeches", {})
     data.setdefault("ruleProposals", [])
     return data
 
@@ -920,6 +989,7 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
     has_hint_col = "ai_hint" in cols
     has_fb_audio_col = "ai_feedback_audio" in cols
     has_fb_audio_trans_col = "ai_feedback_audio_transcript" in cols
+    has_locale_cols = "question_locale" in cols and "answer_locale" in cols
     fb_audio_cache = load_feedback_audio_cache()
 
     deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
@@ -963,6 +1033,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         where_parts.append("(ai_feedback_audio IS NOT NULL AND TRIM(ai_feedback_audio) != '')")
     if has_fb_audio_trans_col:
         select_cols.append("ai_feedback_audio_transcript")
+    if has_locale_cols:
+        select_cols.extend(["question_locale", "answer_locale"])
 
     order_terms = []
     if has_marked_col:
@@ -991,6 +1063,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         feedback_audio_transcript = (
             (row["ai_feedback_audio_transcript"] or "").strip() if has_fb_audio_trans_col else ""
         ) or (fb_audio_cache.get(feedback_audio, "").strip() if feedback_audio else "")
+        q_locale = normalize_note_locale(row["question_locale"])[0] if has_locale_cols else ""
+        a_locale = normalize_note_locale(row["answer_locale"])[0] if has_locale_cols else ""
         final_q = (row["ai_suggested_question"] or "").strip()
         final_a = (row["ai_suggested_answer"] or "").strip()
 
@@ -1066,6 +1140,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
                 "finalQ": final_q,
                 "finalA": final_a,
                 "aiHint": ai_hint,
+                "questionLocale": q_locale,
+                "answerLocale": a_locale,
                 "userEditedQ": user_edited_q,
                 "userEditedA": user_edited_a,
                 "feedback": feedback,
@@ -1073,7 +1149,18 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
                 "feedbackAudioTranscript": feedback_audio_transcript,
                 "signalKinds": signals,
                 "signature": decision_signature(
-                    status_code, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio
+                    status_code,
+                    tts_q,
+                    tts_a,
+                    decided_at,
+                    marked_at,
+                    feedback,
+                    final_q,
+                    final_a,
+                    ai_hint,
+                    feedback_audio,
+                    q_locale,
+                    a_locale,
                 ),
             }
         )
@@ -1193,15 +1280,268 @@ def fmt_epoch_ms(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d %H:%M")
 
 
+def _is_inactive_deck(deck_name: str | None) -> bool:
+    return "inactive" in (deck_name or "").lower()
+
+
+def _truncate_one_line(text: str, limit: int = 110) -> str:
+    clean = " ".join((text or "").split()).replace("|", "/")
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 1].rstrip() + "…"
+
+
+def _marked_signal_badges(item: dict) -> list[str]:
+    badges: list[str] = []
+    if item.get("feedbackAudio") or item.get("feedbackAudioTranscript"):
+        badges.append("🎙️ VOICE FEEDBACK")
+    if item.get("feedback"):
+        if "[ambiguous]" in item["feedback"].lower():
+            badges.append("❓ AMBIGUOUS")
+        else:
+            badges.append("💬 'WHY?' NOTE")
+    if item.get("userEditedQ") or item.get("userEditedA"):
+        badges.append("✏️ USER EDITED")
+    if (item.get("dubiousReason") or "").lower().startswith("fact-check:"):
+        badges.append("⚠️ FACT-CHECK")
+    if not badges:
+        badges.append("🔍 NEEDS DISCUSSION")
+    return badges
+
+
+def _marked_priority_key(item: dict) -> tuple:
+    has_voice = 1 if (item.get("feedbackAudio") or item.get("feedbackAudioTranscript")) else 0
+    has_text_fb = 1 if item.get("feedback") else 0
+    has_edit = 1 if (item.get("userEditedQ") or item.get("userEditedA")) else 0
+    is_fact_check = 1 if (item.get("dubiousReason") or "").lower().startswith("fact-check:") else 0
+    return (
+        has_voice,
+        has_text_fb,
+        has_edit,
+        is_fact_check,
+        int(item.get("markedForReviewAt") or 0),
+        int(item.get("id") or 0),
+    )
+
+
+def _primary_action_summary(item: dict, diag: dict) -> tuple[str, str]:
+    if item.get("feedbackAudioTranscript"):
+        return ("🎙️ YOUR VOICE NOTE", f"\"{item['feedbackAudioTranscript']}\"")
+    if item.get("feedbackAudio"):
+        return ("🎙️ YOUR VOICE NOTE", "(pending transcription — run `transcribe-feedback`)")
+    if item.get("feedback"):
+        return ("💬 YOUR 'WHY?' NOTE", f"\"{item['feedback']}\"")
+    if diag.get("diagnosis"):
+        return ("🧠 DIAGNOSIS", diag["diagnosis"])
+    if item.get("dubiousReason"):
+        return ("🤖 AI CHANGE REASON", item["dubiousReason"])
+    return ("🔍 ACTION", "Marked for discussion during practice.")
+
+
+def _partition_report_items(state: dict, marked_items: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    active_marked = sorted(
+        [x for x in marked_items if not _is_inactive_deck(x.get("deck"))],
+        key=_marked_priority_key,
+        reverse=True,
+    )
+    inactive_marked = sorted(
+        [x for x in marked_items if _is_inactive_deck(x.get("deck"))],
+        key=lambda x: (int(x.get("markedForReviewAt") or 0), int(x.get("id") or 0)),
+        reverse=True,
+    )
+    marked_ids = {str(x["id"]) for x in marked_items}
+    feedback_items = sorted(
+        [x for x in state.get("feedbackById", {}).values() if str(x.get("id")) not in marked_ids],
+        key=lambda x: (
+            1 if (x.get("feedback") or x.get("feedbackAudio")) else 0,
+            int(x.get("decidedAt") or 0),
+            int(x.get("id") or 0),
+        ),
+        reverse=True,
+    )
+    return active_marked, inactive_marked, feedback_items
+
+
+def render_action_markdown(state: dict, marked_items: list[dict]) -> str:
+    """Renders a big, bold, scannable action-only report containing ONLY items to discuss or act upon."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    diagnoses = state.get("diagnosesById", {})
+    rule_proposals = state.get("ruleProposals", [])
+    runs = state.get("runs", [])
+    flagged_leeches = state.get("flaggedLeeches", {})
+    active_marked, inactive_marked, feedback_items = _partition_report_items(state, marked_items)
+
+    inactive_suffix = f" *(+ {len(inactive_marked)} in inactive decks at bottom)*" if inactive_marked else ""
+    lines = [
+        "# 🚨 MEMORY PRIME — ACTION REPORT (ITEMS TO DISCUSS & FIX)",
+        "",
+        f"*Last updated: {now_str} — Actionable items only (no run history, no leech archive). Full report: [cumulative_report.md](file://{CUMULATIVE_REPORT_FILE})*",
+        "",
+        "---",
+        "",
+        "## ⚡ AT A GLANCE — WHAT NEEDS YOUR INPUT",
+        f"- **🔴 ACTIVE MARKED NOTES TO DISCUSS:** **{len(active_marked)}**{inactive_suffix}",
+        f"- **📏 PROPOSED RULE UPDATES WAITING FOR OK:** **{len(rule_proposals)}**",
+        f"- **✏️ OTHER ON-DEVICE EDITS / 'WHY?' NOTES:** **{len(feedback_items)}**",
+        "",
+        "---",
+        "",
+        f"## 🔴 ACTIVE MARKED NOTES TO DISCUSS ({len(active_marked)})",
+        "",
+    ]
+
+    if not active_marked:
+        lines.append("**✅ Zero active marked notes — nothing waiting here!**")
+        lines.append("")
+    else:
+        lines.extend(
+            [
+                "| # | Note | Signal | Summary / What to Decide |",
+                "|---|------|--------|--------------------------|",
+            ]
+        )
+        for idx, item in enumerate(active_marked, 1):
+            nid = str(item["id"])
+            diag = diagnoses.get(nid, {})
+            badges = " · ".join(_marked_signal_badges(item))
+            _lbl, summary_txt = _primary_action_summary(item, diag)
+            lines.append(
+                f"| **{idx}** | **#{item['id']}** | **{badges}** | {_truncate_one_line(summary_txt, 105)} |"
+            )
+        lines.append("")
+
+        for idx, item in enumerate(active_marked, 1):
+            nid = str(item["id"])
+            diag = diagnoses.get(nid, {})
+            badges = " · ".join(_marked_signal_badges(item))
+            action_lbl, action_txt = _primary_action_summary(item, diag)
+
+            lines.append("---")
+            lines.append("")
+            lines.append(f"### {idx}. 🔴 NOTE #{item['id']} — **{badges}**")
+            lines.append(f"> **{action_lbl}:** **{action_txt}**")
+            lines.append("")
+
+            cur_q = item.get("finalQ") or item.get("originalTranscriptQ") or "(none)"
+            cur_a = item.get("finalA") or item.get("originalTranscriptA") or "(none)"
+            orig_q = item.get("originalTranscriptQ") or "(none)"
+            orig_a = item.get("originalTranscriptA") or "(none)"
+
+            lines.append(f"- **CURRENT Q:** **{cur_q}**")
+            lines.append(f"- **CURRENT A:** **{cur_a}**")
+            if item.get("questionLocale") or item.get("answerLocale"):
+                loc_parts = []
+                if item.get("questionLocale"):
+                    loc_parts.append(f"Q=`{item['questionLocale']}`")
+                if item.get("answerLocale"):
+                    loc_parts.append(f"A=`{item['answerLocale']}`")
+                lines.append(f"- **TTS LOCALE:** {', '.join(loc_parts)}")
+            if item.get("aiHint"):
+                lines.append(f"- **CURRENT HINT:** {item['aiHint']}")
+            if orig_q != cur_q or orig_a != cur_a:
+                lines.append(f"- **ORIGINAL AUDIO Q:** {orig_q}")
+                lines.append(f"- **ORIGINAL AUDIO A:** {orig_a}")
+
+            if item.get("userEditedQ") and item.get("aiOriginalSuggestedQ"):
+                lines.append(f"- **AI ORIGINAL Q (BEFORE YOUR EDIT):** {item['aiOriginalSuggestedQ']}")
+            if item.get("userEditedA") and item.get("aiOriginalSuggestedA"):
+                lines.append(f"- **AI ORIGINAL A (BEFORE YOUR EDIT):** {item['aiOriginalSuggestedA']}")
+
+            # Show Diagnosis separately if primary banner was Voice / 'Why?' Feedback
+            if diag.get("diagnosis") and action_lbl not in ("🧠 DIAGNOSIS",):
+                lines.append(f"- **🧠 DIAGNOSIS:** {diag['diagnosis']}")
+            if diag.get("proposedQuestion"):
+                lines.append(f"- **✅ PROPOSED FIX Q:** **{diag['proposedQuestion']}**")
+            if diag.get("proposedAnswer"):
+                lines.append(f"- **✅ PROPOSED FIX A:** **{diag['proposedAnswer']}**")
+            if diag.get("proposedRule"):
+                lines.append(f"- **📏 POSSIBLE RULE TWEAK:** {diag['proposedRule']}")
+
+            # Tuck secondary metadata & session context into a clean collapsible block
+            lines.append("")
+            lines.append("<details>")
+            lines.append(
+                f"<summary>Metadata & context (Deck: {item['deck']} | Marked: {fmt_epoch_ms(item['markedForReviewAt'])} | `{item['status']}` / `{item['ttsMode']}`)</summary>"
+            )
+            lines.append("")
+            if item.get("questionAudio") or item.get("answerAudio"):
+                lines.append(f"- **Audio files:** Q=`{item['questionAudio']}`, A=`{item['answerAudio']}`")
+            if item.get("dubiousReason"):
+                lines.append(f"- **AI Reason:** {item['dubiousReason']}")
+            if item.get("sessionContext"):
+                lines.append("- **Session / Cluster Context:**")
+                for nb in item["sessionContext"]:
+                    lines.append(f"  - `#{nb['id']}` ({nb['relation']}): Q: {nb['q']} → A: {nb['a']}")
+            lines.append("</details>")
+            lines.append("")
+
+    lines.append("---")
+    lines.append("")
+    lines.append(f"## 📏 PROPOSED `docs/note_rules.md` UPDATES WAITING FOR YOUR OK ({len(rule_proposals)})")
+    lines.append("")
+    if not rule_proposals:
+        lines.append("**✅ No pending rule proposals.**")
+        lines.append("")
+    else:
+        for idx, prop in enumerate(rule_proposals, 1):
+            lines.append(f"**{idx}. {prop}**")
+            lines.append("")
+
+    lines.append("---")
+    lines.append("")
+    lines.append(f"## ✏️ OTHER ON-DEVICE EDITS, DISMISSALS & 'WHY?' NOTES ({len(feedback_items)})")
+    lines.append("")
+    if not feedback_items:
+        lines.append("**✅ No other unreviewed on-device edits or dismissals.**")
+        lines.append("")
+    else:
+        for idx, item in enumerate(feedback_items, 1):
+            signals_str = ", ".join(item.get("signalKinds", []))
+            lines.append(f"### {idx}. NOTE #{item['id']} — **{signals_str}**")
+            if item.get("feedback"):
+                lines.append(f"> **💬 YOUR 'WHY?' NOTE:** **\"{item['feedback']}\"**")
+            if item.get("feedbackAudioTranscript"):
+                lines.append(f"> **🎙️ YOUR VOICE NOTE:** **\"{item['feedbackAudioTranscript']}\"**")
+            if item.get("aiOriginalSuggestedQ") and item.get("userEditedQ"):
+                lines.append(f"- **AI Q:** {item['aiOriginalSuggestedQ']}")
+                lines.append(f"- **YOUR EDITED Q:** **{item['finalQ']}**")
+            if item.get("aiOriginalSuggestedA") and item.get("userEditedA"):
+                lines.append(f"- **AI A:** {item['aiOriginalSuggestedA']}")
+                lines.append(f"- **YOUR EDITED A:** **{item['finalA']}**")
+            if not item.get("userEditedQ") and not item.get("userEditedA") and item.get("statusCode") != 3:
+                if item.get("finalQ") or item.get("originalTranscriptQ"):
+                    lines.append(f"- **CURRENT Q:** **{item.get('finalQ') or item.get('originalTranscriptQ')}**")
+                if item.get("finalA") or item.get("originalTranscriptA"):
+                    lines.append(f"- **CURRENT A:** **{item.get('finalA') or item.get('originalTranscriptA')}**")
+            if item.get("statusCode") == 3:
+                lines.append(f"- **DISMISSED AI Q:** {item.get('finalQ') or '(none)'}")
+                lines.append(f"- **DISMISSED AI A:** {item.get('finalA') or '(none)'}")
+            lines.append("")
+
+    if inactive_marked:
+        lines.append("---")
+        lines.append("")
+        lines.append(f"## 🗂️ MARKED NOTES IN INACTIVE DECKS ({len(inactive_marked)} — safe to clear?)")
+        lines.append("")
+        for item in inactive_marked:
+            q_preview = _truncate_one_line(item.get("finalQ") or item.get("originalTranscriptQ") or "(none)", 90)
+            a_preview = _truncate_one_line(item.get("finalA") or item.get("originalTranscriptA") or "(none)", 60)
+            lines.append(f"- **#{item['id']}** (*{item['deck']}*): {q_preview} → **{a_preview}**")
+        lines.append("")
+
+    lines.append("---")
+    lines.append(
+        f"*Need run history ({len(runs)} runs) or informational leech flags ({len(flagged_leeches)} notes)? "
+        f"See [cumulative_report.md](file://{CUMULATIVE_REPORT_FILE}).*"
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     runs = state.get("runs", [])
     diagnoses = state.get("diagnosesById", {})
-    feedback_items = sorted(
-        state.get("feedbackById", {}).values(),
-        key=lambda x: (x.get("decidedAt", 0), x.get("id", 0)),
-        reverse=True,
-    )
     rule_proposals = state.get("ruleProposals", [])
     proposed_splits = state.get("proposedSplits", [])
     retire_candidates = sorted(
@@ -1209,21 +1549,130 @@ def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
         key=lambda x: (x.get("lapses", 0), x.get("id", 0)),
         reverse=True,
     )
+    flagged_leeches = sorted(
+        state.get("flaggedLeeches", {}).values(),
+        key=lambda x: (x.get("lapses", 0), x.get("id", 0)),
+        reverse=True,
+    )
+    active_marked, inactive_marked, feedback_items = _partition_report_items(state, marked_items)
 
     lines = [
         "# Memory Prime Cumulative Antigravity Review Report",
         "",
         f"*Last updated: {now_str} — Stored privately outside Git at `{CUMULATIVE_REPORT_FILE}`*",
         "",
+        f"> **🚨 Want just the big, bold items to act on (no run log, no leech archive)?** Open **[action_report.md](file://{ACTION_REPORT_FILE})**",
+        "",
         "## Summary",
-        f"- **Currently marked for review on phone:** {len(marked_items)}",
-        f"- **Unreviewed user edits / dismissals / 'Why?' notes:** {len(feedback_items)}",
-        f"- **Proposed split / new cards waiting for OK:** {len(proposed_splits)}",
-        f"- **Candidates to retire / delete (never auto-deleted):** {len(retire_candidates)}",
+        f"- **🔴 Active marked notes for discussion:** **{len(active_marked)}**"
+        + (f" (+ {len(inactive_marked)} in inactive decks)" if inactive_marked else ""),
+        f"- **📏 Proposed `docs/note_rules.md` updates waiting for OK:** **{len(rule_proposals)}**",
+        f"- **✏️ Other unreviewed user edits / dismissals / 'Why?' notes:** **{len(feedback_items)}**",
+        f"- **Flagged leeches (informational only — never auto-retired):** {len(flagged_leeches)}",
         f"- **Nightly / sync runs since last clear:** {len(runs)}",
-        f"- **Proposed `docs/note_rules.md` updates waiting for OK:** {len(rule_proposals)}",
         "",
     ]
+
+    lines.append(f"## 🔴 Marked Notes for Discussion — Active Decks ({len(active_marked)})")
+    if not active_marked:
+        lines.append("_No active-deck notes are currently marked for review._")
+        lines.append("")
+    else:
+        for item in active_marked:
+            nid = str(item["id"])
+            diag = diagnoses.get(nid, {})
+            badges = " · ".join(_marked_signal_badges(item))
+            lines.append(f"### Note #{item['id']} — {item['deck']} (**{badges}**)")
+            lines.append(
+                f"- **Marked:** {fmt_epoch_ms(item['markedForReviewAt'])} | "
+                f"**Status:** `{item['status']}` (`{item['ttsMode']}`) | "
+                f"**Model:** `{item['reviewModel'] or '—'}`"
+            )
+            if item["questionAudio"] or item["answerAudio"]:
+                lines.append(f"- **Audio files:** Q=`{item['questionAudio']}`, A=`{item['answerAudio']}`")
+            lines.append(f"- **Original Transcript Q:** {item['originalTranscriptQ'] or '(none)'}")
+            lines.append(f"- **Original Transcript A:** {item['originalTranscriptA'] or '(none)'}")
+            if item["finalQ"] or item["finalA"]:
+                lines.append(f"- **Current AI Q:** **{item['finalQ'] or '(none)'}**")
+                lines.append(f"- **Current AI A:** **{item['finalA'] or '(none)'}**")
+            if item.get("aiHint"):
+                lines.append(f"- **Current Subtle Hint:** {item['aiHint']}")
+            if item.get("questionLocale") or item.get("answerLocale"):
+                loc_parts = []
+                if item.get("questionLocale"):
+                    loc_parts.append(f"Q=`{item['questionLocale']}`")
+                if item.get("answerLocale"):
+                    loc_parts.append(f"A=`{item['answerLocale']}`")
+                lines.append(f"- **TTS Locale:** {', '.join(loc_parts)}")
+            if item["dubiousReason"]:
+                lines.append(f"- **AI Reason:** {item['dubiousReason']}")
+            if item["feedback"]:
+                lines.append(f"- **💬 Your 'Why?' Feedback:** **{item['feedback']}**")
+            if item.get("feedbackAudio"):
+                t_txt = item.get("feedbackAudioTranscript") or "(pending transcription — run `transcribe-feedback`)"
+                lines.append(f"- **🎙️ Voice Feedback (`{item['feedbackAudio']}`):** **{t_txt}**")
+            if diag:
+                if diag.get("diagnosis"):
+                    lines.append(f"- **Antigravity Diagnosis:** {diag['diagnosis']}")
+                if diag.get("proposedQuestion"):
+                    lines.append(f"- **Proposed Fix Q:** **{diag['proposedQuestion']}**")
+                if diag.get("proposedAnswer"):
+                    lines.append(f"- **Proposed Fix A:** **{diag['proposedAnswer']}**")
+                if diag.get("proposedRule"):
+                    lines.append(f"- **Possible Rule Tweak:** {diag['proposedRule']}")
+            if item.get("sessionContext"):
+                lines.append("<details><summary>Session / Cluster Context</summary>")
+                lines.append("")
+                for nb in item["sessionContext"]:
+                    lines.append(f"- `#{nb['id']}` ({nb['relation']}): Q: {nb['q']} → A: {nb['a']}")
+                lines.append("</details>")
+            lines.append("")
+
+    if rule_proposals:
+        lines.append(f"## 📏 Proposed `docs/note_rules.md` Updates ({len(rule_proposals)})")
+        for idx, prop in enumerate(rule_proposals, 1):
+            lines.append(f"{idx}. **{prop}**")
+        lines.append("")
+
+    lines.append(f"## ✏️ Other User Edits, Dismissals & 'Why?' Feedback ({len(feedback_items)})")
+    if not feedback_items:
+        lines.append("_No additional unreviewed on-device edits or dismissals._")
+        lines.append("")
+    else:
+        for item in feedback_items:
+            signals_str = ", ".join(item.get("signalKinds", []))
+            lines.append(f"### Note #{item['id']} — {item['deck']} ({signals_str})")
+            lines.append(
+                f"- **Decided:** {fmt_epoch_ms(item.get('decidedAt', 0))} | "
+                f"**Status:** `{item.get('status')}` (`{item.get('ttsMode')}`)"
+            )
+            if item.get("aiOriginalSuggestedQ") and item.get("userEditedQ"):
+                lines.append(f"- **AI Original Q:** {item['aiOriginalSuggestedQ']}")
+                lines.append(f"- **Your Edited Q:** **{item['finalQ']}**")
+            if item.get("aiOriginalSuggestedA") and item.get("userEditedA"):
+                lines.append(f"- **AI Original A:** {item['aiOriginalSuggestedA']}")
+                lines.append(f"- **Your Edited A:** **{item['finalA']}**")
+            if not item.get("userEditedQ") and not item.get("userEditedA") and item.get("statusCode") != 3:
+                if item.get("finalQ") or item.get("originalTranscriptQ"):
+                    lines.append(f"- **Current Q:** **{item.get('finalQ') or item.get('originalTranscriptQ')}**")
+                if item.get("finalA") or item.get("originalTranscriptA"):
+                    lines.append(f"- **Current A:** **{item.get('finalA') or item.get('originalTranscriptA')}**")
+            if item.get("statusCode") == 3:
+                lines.append(f"- **Dismissed AI Q:** {item.get('finalQ') or '(none)'}")
+                lines.append(f"- **Dismissed AI A:** {item.get('finalA') or '(none)'}")
+            if item.get("feedback"):
+                lines.append(f"- **Your 'Why?' Feedback:** **{item['feedback']}**")
+            if item.get("feedbackAudioTranscript"):
+                lines.append(f"- **🎙️ Voice Feedback:** **{item['feedbackAudioTranscript']}**")
+            lines.append("")
+
+    if inactive_marked:
+        lines.append(f"## 🗂️ Marked Notes in Inactive Decks ({len(inactive_marked)})")
+        for item in inactive_marked:
+            q_preview = _truncate_one_line(item.get("finalQ") or item.get("originalTranscriptQ") or "(none)", 100)
+            a_preview = _truncate_one_line(item.get("finalA") or item.get("originalTranscriptA") or "(none)", 60)
+            lines.append(f"- **#{item['id']}** (*{item['deck']}*, marked {fmt_epoch_ms(item['markedForReviewAt'])}): {q_preview} → {a_preview}")
+        lines.append("")
 
     if runs:
         lines.extend(
@@ -1241,76 +1690,6 @@ def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
                 f"{os.path.basename(r.get('backupPath', '') or '—')} |"
             )
         lines.append("")
-
-    lines.append(f"## Marked Notes for Discussion ({len(marked_items)})")
-    if not marked_items:
-        lines.append("_No notes are currently marked for review._")
-        lines.append("")
-    else:
-        for item in marked_items:
-            nid = str(item["id"])
-            diag = diagnoses.get(nid, {})
-            lines.append(f"### Note #{item['id']} — {item['deck']}")
-            lines.append(
-                f"- **Marked:** {fmt_epoch_ms(item['markedForReviewAt'])} | "
-                f"**Status:** `{item['status']}` (`{item['ttsMode']}`) | "
-                f"**Model:** `{item['reviewModel'] or '—'}`"
-            )
-            if item["questionAudio"] or item["answerAudio"]:
-                lines.append(f"- **Audio files:** Q=`{item['questionAudio']}`, A=`{item['answerAudio']}`")
-            lines.append(f"- **Original Transcript Q:** {item['originalTranscriptQ'] or '(none)'}")
-            lines.append(f"- **Original Transcript A:** {item['originalTranscriptA'] or '(none)'}")
-            if item["finalQ"] or item["finalA"]:
-                lines.append(f"- **Current AI Q:** {item['finalQ'] or '(none)'}")
-                lines.append(f"- **Current AI A:** {item['finalA'] or '(none)'}")
-            if item.get("aiHint"):
-                lines.append(f"- **Current Subtle Hint:** {item['aiHint']}")
-            if item["dubiousReason"]:
-                lines.append(f"- **AI Reason:** {item['dubiousReason']}")
-            if item["feedback"]:
-                lines.append(f"- **Your 'Why?' Feedback:** {item['feedback']}")
-            if item.get("feedbackAudio"):
-                t_txt = item.get("feedbackAudioTranscript") or "(pending transcription — run `transcribe-feedback`)"
-                lines.append(f"- **🎙️ Voice Feedback (`{item['feedbackAudio']}`):** {t_txt}")
-            if item.get("sessionContext"):
-                lines.append("- **Session / Cluster Context:**")
-                for nb in item["sessionContext"]:
-                    lines.append(f"  - `#{nb['id']}` ({nb['relation']}): Q: {nb['q']} → A: {nb['a']}")
-            if diag:
-                if diag.get("diagnosis"):
-                    lines.append(f"- **Antigravity Diagnosis:** {diag['diagnosis']}")
-                if diag.get("proposedQuestion"):
-                    lines.append(f"- **Proposed Fix Q:** {diag['proposedQuestion']}")
-                if diag.get("proposedAnswer"):
-                    lines.append(f"- **Proposed Fix A:** {diag['proposedAnswer']}")
-                if diag.get("proposedRule"):
-                    lines.append(f"- **Possible Rule Tweak:** {diag['proposedRule']}")
-            lines.append("")
-
-    lines.append(f"## Other User Edits, Dismissals & 'Why?' Feedback ({len(feedback_items)})")
-    if not feedback_items:
-        lines.append("_No additional unreviewed on-device edits or dismissals._")
-        lines.append("")
-    else:
-        for item in feedback_items:
-            signals_str = ", ".join(item.get("signalKinds", []))
-            lines.append(f"### Note #{item['id']} — {item['deck']} ({signals_str})")
-            lines.append(
-                f"- **Decided:** {fmt_epoch_ms(item.get('decidedAt', 0))} | "
-                f"**Status:** `{item.get('status')}` (`{item.get('ttsMode')}`)"
-            )
-            if item.get("aiOriginalSuggestedQ") and item.get("userEditedQ"):
-                lines.append(f"- **AI Original Q:** {item['aiOriginalSuggestedQ']}")
-                lines.append(f"- **Your Edited Q:** {item['finalQ']}")
-            if item.get("aiOriginalSuggestedA") and item.get("userEditedA"):
-                lines.append(f"- **AI Original A:** {item['aiOriginalSuggestedA']}")
-                lines.append(f"- **Your Edited A:** {item['finalA']}")
-            if item.get("statusCode") == 3:
-                lines.append(f"- **Dismissed AI Q:** {item.get('finalQ') or '(none)'}")
-                lines.append(f"- **Dismissed AI A:** {item.get('finalA') or '(none)'}")
-            if item.get("feedback"):
-                lines.append(f"- **Your 'Why?' Feedback:** {item['feedback']}")
-            lines.append("")
 
     if proposed_splits:
         lines.append(f"## Proposed Split / New Cards ({len(proposed_splits)})")
@@ -1334,11 +1713,15 @@ def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
             lines.append(f"- **Why retire:** {rc.get('reason') or 'Low utility / chronic leech'}")
             lines.append("")
 
-    if rule_proposals:
-        lines.append(f"## Proposed `docs/note_rules.md` Updates ({len(rule_proposals)})")
-        for idx, prop in enumerate(rule_proposals, 1):
-            lines.append(f"{idx}. {prop}")
-        lines.append("")
+    if flagged_leeches:
+        lines.append(f"## Flagged Leeches (For Your Awareness — Never Auto-Retired) ({len(flagged_leeches)})")
+        for fl in flagged_leeches:
+            deck_lbl = f" • {fl['deck']}" if fl.get("deck") else ""
+            lines.append(f"### Note #{fl['id']}{deck_lbl} (lapses={fl.get('lapses', 0)})")
+            lines.append(f"- **Q:** {fl.get('question') or '(none)'}")
+            lines.append(f"- **A:** {fl.get('answer') or '(none)'}")
+            lines.append(f"- **Why flagged:** {fl.get('reason') or 'High lapses (for your review)'}")
+            lines.append("")
 
     return "\n".join(lines)
 
@@ -1396,6 +1779,16 @@ def cmd_update_report(args):
                     if isinstance(rc, dict) and "id" in rc:
                         state["retireCandidates"][str(rc["id"])] = rc
 
+    if getattr(args, "leeches_json", None):
+        leeches_path = os.path.expanduser(args.leeches_json)
+        if os.path.exists(leeches_path):
+            with open(leeches_path, "r") as f:
+                leeches_data = json.load(f)
+            if isinstance(leeches_data, list):
+                for fl in leeches_data:
+                    if isinstance(fl, dict) and "id" in fl:
+                        state["flaggedLeeches"][str(fl["id"])] = fl
+
     if args.rule_proposal:
         for prop in args.rule_proposal:
             clean_prop = prop.strip()
@@ -1421,15 +1814,20 @@ def cmd_update_report(args):
 
     save_cumulative_state(state)
     md = render_cumulative_markdown(state, marked_items)
+    action_md = render_action_markdown(state, marked_items)
     os.makedirs(REVIEWS_DIR, exist_ok=True)
     with open(CUMULATIVE_REPORT_FILE, "w") as f:
         f.write(md)
+    with open(ACTION_REPORT_FILE, "w") as f:
+        f.write(action_md)
 
+    active_marked, inactive_marked, dedup_feedback = _partition_report_items(state, marked_items)
     print(
         f"Updated cumulative report: {CUMULATIVE_REPORT_FILE} "
-        f"(marked={len(marked_items)}, feedback={len(state['feedbackById'])}, "
-        f"proposedSplits={len(state['proposedSplits'])}, runs={len(state['runs'])}, "
-        f"ruleProposals={len(state['ruleProposals'])})."
+        f"and action report: {ACTION_REPORT_FILE} "
+        f"(activeMarked={len(active_marked)}, inactiveMarked={len(inactive_marked)}, "
+        f"feedback={len(dedup_feedback)}, proposedSplits={len(state['proposedSplits'])}, "
+        f"runs={len(state['runs'])}, ruleProposals={len(state['ruleProposals'])})."
     )
 
 
@@ -1449,6 +1847,7 @@ def cmd_clear_report(args):
         "diagnosesById": {},
         "proposedSplits": [],
         "retireCandidates": {},
+        "flaggedLeeches": {},
         "ruleProposals": [],
     }
     save_cumulative_state(state)
@@ -1460,10 +1859,16 @@ def cmd_clear_report(args):
         marked_items = [{k: v for k, v in x.items() if k != "signature"} for x in all_items if x["markedForReview"]]
 
     md = render_cumulative_markdown(state, marked_items)
+    action_md = render_action_markdown(state, marked_items)
     os.makedirs(REVIEWS_DIR, exist_ok=True)
     with open(CUMULATIVE_REPORT_FILE, "w") as f:
         f.write(md)
-    print(f"Reset cumulative report (still-marked notes carried forward: {len(marked_items)}): {CUMULATIVE_REPORT_FILE}")
+    with open(ACTION_REPORT_FILE, "w") as f:
+        f.write(action_md)
+    print(
+        f"Reset cumulative report (still-marked notes carried forward: {len(marked_items)}): "
+        f"{CUMULATIVE_REPORT_FILE} and {ACTION_REPORT_FILE}"
+    )
 
 
 def cmd_approve_splits(args):
@@ -1875,12 +2280,32 @@ def audit_reviewed_batch(
             else:
                 stats["hintsBlank"] += 1
             if item.get("suggestRetire"):
-                stats["retireCandidates"] += 1
+                errors.append(
+                    f"Chunk {c:03d} #{nid}: suggestRetire is disabled — user owns retiring notes; "
+                    f"use informational flagLeech instead"
+                )
+            if item.get("flagLeech"):
+                stats["flaggedLeeches"] += 1
 
             use_q = item.get("useTtsForQuestion", True)
             use_a = item.get("useTtsForAnswer", True)
             if use_q is False or use_a is False:
                 stats["audioKept"] += 1
+
+            # Validate optional single-locale-per-part tags (never mixed languages on one side)
+            tagged_locale = False
+            for loc_key in ("questionLocale", "answerLocale"):
+                if loc_key in item:
+                    norm_loc, loc_ok = normalize_note_locale(item.get(loc_key))
+                    if not loc_ok:
+                        errors.append(
+                            f"Chunk {c:03d} #{nid}: invalid {loc_key}={item.get(loc_key)!r} "
+                            f"(use one BCP-47 locale tag like 'es', 'ja', 'fr', 'de' or '' for default English; do not mix locales)"
+                        )
+                    elif norm_loc:
+                        tagged_locale = True
+            if tagged_locale:
+                stats["localeTagged"] += 1
 
             # Raw ALL_CAPS_UNDERSCORE check
             for fn, txt in (("Q", sq), ("A", sa), ("H", hint)):
@@ -1942,17 +2367,15 @@ def audit_reviewed_batch(
                 if leaked:
                     errors.append(f"Chunk {c:03d} #{nid}: hint leaks answer word(s) {leaked}")
 
-            # Split cards check
-            for sp in item.get("proposedSplits") or []:
-                stats["totalSplits"] += 1
-                sp_h = str(sp.get("hint") or "").strip()
-                sp_a = str(sp.get("answer") or "").strip()
-                if sp_h and sp_a:
-                    a_toks = [w for w in _audit_tokenize(sp_a) if len(w) >= 4 and w not in AUDIT_STOPWORDS]
-                    h_toks = set(_audit_tokenize(sp_h))
-                    ov = [w for w in a_toks if w in h_toks]
-                    if ov:
-                        errors.append(f"Chunk {c:03d} #{nid}: split hint leaks answer word(s) {ov}")
+            # Reject disabled proposedSplits (user owns adding/splitting notes)
+            raw_splits = item.get("proposedSplits")
+            if isinstance(raw_splits, list) and any(
+                isinstance(sp, dict) and (str(sp.get("question") or "").strip() or str(sp.get("answer") or "").strip())
+                for sp in raw_splits
+            ):
+                errors.append(
+                    f"Chunk {c:03d} #{nid}: proposedSplits is disabled — user owns splitting/adding notes"
+                )
 
             # NATO first-letter check
             for m in re.finditer(r"\(Hint:\s*([^)]+)\)", sq, re.IGNORECASE):
@@ -2375,6 +2798,11 @@ def main():
         help="Set clearMarkedForReview=true on merged entries (use when pushing fixes for marked notes)",
     )
     mrg.add_argument(
+        "--force-update",
+        action="store_true",
+        help="Set forceUpdate=true on merged entries (used when overwriting prior AI suggestions)",
+    )
+    mrg.add_argument(
         "--no-default-output",
         action="store_true",
         help="Write only <batch_dir>/push_payload.json without overwriting ~/MemoryPrimePrivate/update_transcripts.json",
@@ -2413,8 +2841,9 @@ def main():
     rep.add_argument("--auto-applied", type=int, default=0, help="Count of notes auto-applied with TTS in this run")
     rep.add_argument("--backup-path", default=None, help="Backup snapshot path recorded for this run")
     rep.add_argument("--diagnosis-json", default=None, help="JSON list of {id, diagnosis, proposedQuestion, proposedAnswer, proposedRule}")
-    rep.add_argument("--splits-json", default=None, help="JSON list of proposed split/new cards from mp_review.py merge")
-    rep.add_argument("--retire-json", default=None, help="JSON list of low-ROI / leech retire candidates from mp_review.py merge")
+    rep.add_argument("--splits-json", default=None, help="Deprecated: JSON list of proposed split/new cards")
+    rep.add_argument("--retire-json", default=None, help="Deprecated: JSON list of low-ROI / leech retire candidates")
+    rep.add_argument("--leeches-json", default=None, help="JSON list of flagged chronic leeches from mp_review.py merge (informational only)")
     rep.add_argument("--rule-proposal", action="append", default=None, help="Generic proposed docs/note_rules.md update (repeatable)")
     rep.set_defaults(func=cmd_update_report)
 

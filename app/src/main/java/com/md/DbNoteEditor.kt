@@ -160,6 +160,8 @@ class DbNoteEditor {
             put(AbstractNote.AI_HINT, note.aiHint)
             put(AbstractNote.AI_FEEDBACK_AUDIO, note.aiFeedbackAudio)
             put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, note.aiFeedbackAudioTranscript)
+            put(AbstractNote.QUESTION_LOCALE, note.questionLocale)
+            put(AbstractNote.ANSWER_LOCALE, note.answerLocale)
         }
         updateValuesForNoteId(note.id, values)
     }
@@ -232,6 +234,8 @@ class DbNoteEditor {
         values.put(AbstractNote.AI_HINT, note.aiHint)
         values.put(AbstractNote.AI_FEEDBACK_AUDIO, note.aiFeedbackAudio)
         values.put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, note.aiFeedbackAudioTranscript)
+        values.put(AbstractNote.QUESTION_LOCALE, note.questionLocale)
+        values.put(AbstractNote.ANSWER_LOCALE, note.answerLocale)
         values.put(AbstractNote.CATEGORY, note.categoryAkaDeckId)
         values.put(AbstractNote.EASINESS, note.easiness)
         values.put(AbstractNote.ACQ_REPS, note.acq_reps)
@@ -530,6 +534,14 @@ class DbNoteEditor {
         val aiFeedbackAudioTranscriptIndex = query.getColumnIndex(Note.AI_FEEDBACK_AUDIO_TRANSCRIPT)
         if (aiFeedbackAudioTranscriptIndex != -1) {
             loadedNote.aiFeedbackAudioTranscript = query.getString(aiFeedbackAudioTranscriptIndex)
+        }
+        val questionLocaleIndex = query.getColumnIndex(Note.QUESTION_LOCALE)
+        if (questionLocaleIndex != -1) {
+            loadedNote.questionLocale = query.getString(questionLocaleIndex)
+        }
+        val answerLocaleIndex = query.getColumnIndex(Note.ANSWER_LOCALE)
+        if (answerLocaleIndex != -1) {
+            loadedNote.answerLocale = query.getString(answerLocaleIndex)
         }
 
         val unseenString = query

@@ -91,6 +91,8 @@ class AiNoteFeaturesTest {
             aiHint = "Think of a triangular mnemonic"
             aiFeedbackAudio = "-1795300000123.m4a"
             aiFeedbackAudioTranscript = "Add a hint for the second word"
+            questionLocale = "es"
+            answerLocale = "ja"
         }
 
         val cloned = note.clone()
@@ -117,6 +119,8 @@ class AiNoteFeaturesTest {
         assertEquals("-1795300000123.m4a", cloned.aiFeedbackAudio)
         assertTrue(cloned.hasAiFeedbackAudio())
         assertEquals("Add a hint for the second word", cloned.aiFeedbackAudioTranscript)
+        assertEquals("es", cloned.questionLocale)
+        assertEquals("ja", cloned.answerLocale)
     }
 
     @Test

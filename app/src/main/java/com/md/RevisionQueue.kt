@@ -114,6 +114,8 @@ class RevisionQueue
             note.aiHint = fresh.aiHint
             note.aiFeedbackAudio = fresh.aiFeedbackAudio
             note.aiFeedbackAudioTranscript = fresh.aiFeedbackAudioTranscript
+            note.questionLocale = fresh.questionLocale
+            note.answerLocale = fresh.answerLocale
         }
     }
 

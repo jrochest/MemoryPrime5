@@ -209,7 +209,8 @@ class PracticeModeStateHandler @Inject constructor(
                                     audioPlayer.pause()
                                     TtsSpeaker.speakAndAwaitCompletionResult(
                                         answerText!!,
-                                        speedUp = settingsStateModel.speedUpPlayback.value
+                                        speedUp = settingsStateModel.speedUpPlayback.value,
+                                        localeTag = note.answerLocale,
                                     )
                                 } else {
                                     TtsSpeakResult.UNAVAILABLE_OR_ERROR
@@ -232,7 +233,8 @@ class PracticeModeStateHandler @Inject constructor(
                                     val firstPlay = lastTtsPlayedQuestionNoteId != note.id
                                     val firstResult = TtsSpeaker.speakAndAwaitCompletionResult(
                                         questionText!!,
-                                        speedUp = settingsStateModel.speedUpPlayback.value
+                                        speedUp = settingsStateModel.speedUpPlayback.value,
+                                        localeTag = note.questionLocale,
                                     )
                                     if (firstResult != TtsSpeakResult.UNAVAILABLE_OR_ERROR && firstPlay) {
                                         lastTtsPlayedQuestionNoteId = note.id
@@ -245,7 +247,8 @@ class PracticeModeStateHandler @Inject constructor(
                                     ) {
                                         TtsSpeaker.speakAndAwaitCompletionResult(
                                             questionText,
-                                            speedUp = settingsStateModel.speedUpPlayback.value
+                                            speedUp = settingsStateModel.speedUpPlayback.value,
+                                            localeTag = note.questionLocale,
                                         )
                                     } else {
                                         firstResult

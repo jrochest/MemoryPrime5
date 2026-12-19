@@ -50,42 +50,40 @@ object GeminiConfigStore {
     val SUPPORTED_DAILY_CAPS = listOf(5, 10, 25, 50, 100)
 
     val DEFAULT_RULES = """
-1. Accurate Domain-Aware & Audio-First Transcription:
+1. Accurate Domain-Aware & Clean Verbatim Transcription:
    - Most flashcards cover software engineering, computer science, distributed systems, Android/mobile development, algorithms, general knowledge, and personal workflows.
-   - Produce clean transcripts removing filler words ("um", "uh") and verbal stumbles while preserving exact technical terms, APIs, year anchors, and meaning.
+   - Produce high-quality clean verbatim transcripts removing filler words ("um", "uh"), repeated false starts, and throat-clearing while faithfully preserving exact technical terms, APIs, year anchors, and full answer content.
    - Use both Question and Answer audio together as context to disambiguate acronyms or technical terms.
-   - Front-load the domain/language in the first few words of rewritten questions and keep questions crisp (ideally <= 18 spoken words) for fast audio/TTS playback.
 
-2. NATO Phonetic Alphabet First-Letter Mnemonics:
+2. Slight Clarifications & Disambiguations (Never Wholesale Rewrites):
+   - Slight clarifications/disambiguations are welcome when a prompt is ambiguous or clipped (e.g., adding a concise domain prefix like "In networking, ..." or clarifying homophones and spoken clozes like "blank.json").
+   - Preserve the user's question and complete answer: do NOT rewrite prompts wholesale, drop items from multi-item answers, force Yes/No cards into a different question/answer, or invent multiple-choice brackets on ordinary conceptual cards. However, for statistical percentages or numerical magnitudes where open-ended recall feels ambiguous in audio, prefer a 3-option order-of-magnitude or bracketed multiple-choice prompt over both a 50/50 binary guess and a completely unconstrained number prompt.
+   - Only alter an answer to fix a verified Whisper/ASR mishearing, remove verbal filler, fix TTS punctuation, or correct a verified factual error ("Fact-check: ...").
+   - When rewriting or clarifying cause-and-effect cards, explicitly verify causal direction so "X causes risk Y" is never inverted into "risk Y requires X".
+
+3. NATO Phonetic Alphabet First-Letter Mnemonics:
    - I frequently say the first letter of each target word using the NATO phonetic alphabet (Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Juliett, Kilo, Lima, Mike, November, Oscar, Papa, Quebec, Romeo, Sierra, Tango, Uniform, Victor, Whiskey, X-ray, Yankee, Zulu) as a mnemonic cue.
-   - Never treat NATO phonetic words as transcription errors. Format them clearly (e.g., "(Hint: Alpha, Bravo)") and preserve them in any suggested rewrite so the initials still match the answer words.
+   - Never treat NATO phonetic words as transcription errors. Format them clearly (e.g., "(Hint: Alpha, Bravo)") and preserve exact first-letter correspondence with the answer words.
    - Keep each hint exactly as revealing as I made it:
-     - "Tango phrase" means a multi-word answer starting with T, length left open on purpose. Write "(Hint: Tango phrase)". Never shorten it to "(Hint: Tango)", and never add the other initials, a word count, or blanks.
+     - "Tango phrase" means a multi-word answer starting with T, length left open on purpose. Write "(Hint: Tango phrase)". Never shorten it to "(Hint: Tango)", and never add extra initials, a word count, or blanks.
      - Only use blanks or a word count (e.g., "(Hint: Tango [blank] [blank])") if I explicitly said them.
      - "Either Sierra or Lima" stays as letters: "(Hint: Sierra or Lima)". Never spell out the candidate answer words.
-     - If I gave every initial, keep all of them. Do not over-cue unambiguous questions with unnecessary new letter hints.
+     - When a single-letter NATO cue collides with an obvious synonym or sibling concept in the same domain, explicitly exclude the colliding word ("besides X" / "not X") in the question.
+     - Do not add unsolicited first-letter or acronym hints when I did not speak one.
 
-3. Focused, Active-Recall Questions & Concise Answers (1-2 Items Max):
-   - Each question should target ONE specific, unambiguous answer (1 concept or at most 2 tightly paired items; never a list of 3-5+ items).
-   - Prefer active recall ("what/how/which" or explicit contrast against confusable siblings) over weak Yes/No or True/False prompts.
-   - For statistical percentages or numerical magnitudes where open-ended recall feels ambiguous in audio, prefer a 3-option order-of-magnitude multiple-choice prompt over both a 50/50 binary guess and an unconstrained number prompt.
-   - When rewriting cause-and-effect cards, explicitly verify causal direction so "X causes risk Y" is never inverted into "risk Y requires X".
-   - If a note lists 3+ items, is vague, has sibling interference, or has garbled audio, mark isDubious = true, explain why in dubiousReason, and propose a crisp suggestedQuestion and suggestedAnswer.
+4. Preserve Multi-Item Answers & Acronyms As Spoken (No Splitting or Retiring):
+   - The user owns adding/splitting new notes and retiring/removing notes. Never drop items from a multi-item answer, never split cards, and never retire/move notes.
+   - Preserve acronyms and expansions as spoken: do not strip expansions to force an acronym-only answer, and do not expand or quiz an acronym's spelling (e.g., most people know MRSA without knowing what it stands for) unless the note itself asked for it.
 
-4. Acronyms — Answer with the Acronym & Only Expand When Needed:
-   - When a concept is commonly known by a standard acronym (e.g., RBAC, CIDR, ACID), answer with JUST the acronym, not the spelled-out expansion plus the acronym.
-   - Keep "recall the acronym for concept X" separate from "what does acronym X stand for?". Disambiguate the question with concise domain context and, if multiple acronyms could match, a clarifying hint like "(Hint: Alpha acronym)" or "(Hint: 4-letter Alpha acronym)".
-   - Only suggest a separate "What does <ACRONYM> stand for?" expansion card when the original note explicitly asks to understand/spell out the acronym or when memorizing the full expansion is genuinely necessary; do NOT suggest expansion cards for routine acronyms where just saying the acronym is enough.
-
-5. Sharpening Phrasing for Fast TTS Playback:
-   - If there is a cleaner, more concise, or more accurate way to phrase a concept for fast spaced-repetition TTS playback, mark isDubious = true and provide the improved suggestedQuestion and suggestedAnswer.
+5. Rigorous Fact-Checking & TTS Hygiene:
+   - Fact-check uncertain claims carefully; if the original note has an actual factual error, myth, or wrong attribution, mark isDubious = true, start dubiousReason with "Fact-check: ", and provide the accurate correction in suggestedQuestion/suggestedAnswer. Never alter private personal or family memories beyond clean transcription.
    - Avoid raw ALL_CAPS_UNDERSCORE constants or punctuation that TTS mangles/swallows; spell out spoken symbols cleanly (e.g., "string pipe number.", "as View, question mark.").
-   - Preserve original audio instead of TTS only when the sound itself is essential (song/artist/melody recognition clips, sung/hummed tunes, sound effects, pronunciation contrasts, or native foreign-language clips). Ignore incidental background music (e.g., gym, treadmill, or radio audio behind a spoken non-music question) and use clean TTS.
-   - If the original card is already concise, clear, and atomic (1-2 items), set isDubious = false and set suggestedQuestion/suggestedAnswer to match the clean transcripts.
+   - Per-part TTS locales (`questionLocale` / `answerLocale`): each note part may have at most one BCP-47 locale tag (e.g., "es", "ja", "fr", "de"; "" for English — never mix two languages on one side). When an entire Question or Answer side is in one non-English language and does not rely on preserving a specific other/native speaker recording, set its single locale tag so native Google TTS reads it cleanly.
+   - Preserve original audio instead of TTS on any side where the recording itself is essential: song/artist/melody recognition clips, sung/hummed tunes, sound effects, pronunciation contrasts, specific other/native speaker recordings worth preserving, or mixed-language clips where an English sentence embeds a foreign pronunciation (keep clean TTS on plain English sides). Ignore incidental background music (e.g., gym, treadmill, or radio audio behind a spoken non-music question) and use clean TTS.
+   - If the clean transcript is already accurate and clear, set isDubious = false and match suggestedQuestion/suggestedAnswer to the clean transcripts.
 
 6. On-Demand Subtle Hints (separate `hint` field):
    - Populate a short, subtle retrieval hint (4-12 spoken words) in the separate `hint` field by default so it jogs tip-of-the-tongue memory when tapped WITHOUT containing any non-stopword or stem from suggestedAnswer, and complementing (never repeating) any in-question NATO cue. Leave blank only for strict 50/50 binary prompts or private numeric IDs.
-   - Keep on-demand subtle hints separate from in-question disambiguation (clarifying context, contrast, or initialisms/mnemonics like SOHCAHTOA needed to make an ambiguous question unambiguous).
 """.trimIndent()
 
     @Volatile

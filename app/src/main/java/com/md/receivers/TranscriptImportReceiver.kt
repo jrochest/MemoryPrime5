@@ -10,6 +10,7 @@ import android.util.Log
 import android.widget.Toast
 import com.md.DbContants
 import com.md.NotesProvider
+import com.md.modesetters.NoteLocale
 import com.md.provider.AbstractDeck
 import com.md.provider.AbstractNote
 import com.md.provider.Deck
@@ -141,6 +142,8 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                         val incomingHint = obj.optString("aiHint", "")
                             .ifBlank { obj.optString("hint", "") }
                             .trim()
+                        val incomingQuestionLocale = NoteLocale.normalize(obj.optString("questionLocale", ""))
+                        val incomingAnswerLocale = NoteLocale.normalize(obj.optString("answerLocale", ""))
                         val insertValues = ContentValues().apply {
                             put(AbstractNote.CATEGORY, category)
                             put(AbstractNote.QUESTION, "")
@@ -182,6 +185,12 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             put(AbstractNote.MARKED_FOR_REVIEW_AT, 0L)
                             if (incomingHint.isNotEmpty()) {
                                 put(AbstractNote.AI_HINT, incomingHint)
+                            }
+                            if (incomingQuestionLocale.isNotEmpty()) {
+                                put(AbstractNote.QUESTION_LOCALE, incomingQuestionLocale)
+                            }
+                            if (incomingAnswerLocale.isNotEmpty()) {
+                                put(AbstractNote.ANSWER_LOCALE, incomingAnswerLocale)
                             }
                         }
                         val uri = appContext.contentResolver.insert(AbstractNote.CONTENT_URI, insertValues)
@@ -252,6 +261,18 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                         obj.has("hint") -> obj.optString("hint", "").trim()
                         else -> null
                     }
+                    val hasQuestionLocaleField = obj.has("questionLocale")
+                    val incomingQuestionLocaleVal = if (hasQuestionLocaleField) {
+                        NoteLocale.normalize(obj.optString("questionLocale", ""))
+                    } else {
+                        null
+                    }
+                    val hasAnswerLocaleField = obj.has("answerLocale")
+                    val incomingAnswerLocaleVal = if (hasAnswerLocaleField) {
+                        NoteLocale.normalize(obj.optString("answerLocale", ""))
+                    } else {
+                        null
+                    }
 
                     val hasAiFields = obj.has("aiIsDubious") ||
                         obj.has("aiDubiousReason") ||
@@ -261,6 +282,29 @@ class TranscriptImportReceiver : BroadcastReceiver() {
 
                     if (!hasAiFields && hasHintField && incomingHintVal != null) {
                         values.put(AbstractNote.AI_HINT, incomingHintVal)
+                    }
+                    if (!hasAiFields && (hasQuestionLocaleField || hasAnswerLocaleField)) {
+                        if (incomingQuestionLocaleVal != null) {
+                            values.put(AbstractNote.QUESTION_LOCALE, incomingQuestionLocaleVal)
+                        }
+                        if (incomingAnswerLocaleVal != null) {
+                            values.put(AbstractNote.ANSWER_LOCALE, incomingAnswerLocaleVal)
+                        }
+                        if (obj.has("useTtsForQuestion")) {
+                            values.put(
+                                AbstractNote.USE_TTS_FOR_QUESTION,
+                                if (obj.optBoolean("useTtsForQuestion", false)) 1 else 0
+                            )
+                        }
+                        if (obj.has("useTtsForAnswer")) {
+                            values.put(
+                                AbstractNote.USE_TTS_FOR_ANSWER,
+                                if (obj.optBoolean("useTtsForAnswer", false)) 1 else 0
+                            )
+                        }
+                        if (obj.optBoolean("clearMarkedForReview", false)) {
+                            values.put(AbstractNote.MARKED_FOR_REVIEW_AT, 0L)
+                        }
                     }
 
                     if (hasAiFields) {
@@ -318,6 +362,12 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             }
                             if (hasHintField && incomingHintVal != null) {
                                 values.put(AbstractNote.AI_HINT, incomingHintVal)
+                            }
+                            if (hasQuestionLocaleField && incomingQuestionLocaleVal != null) {
+                                values.put(AbstractNote.QUESTION_LOCALE, incomingQuestionLocaleVal)
+                            }
+                            if (hasAnswerLocaleField && incomingAnswerLocaleVal != null) {
+                                values.put(AbstractNote.ANSWER_LOCALE, incomingAnswerLocaleVal)
                             }
                             values.put(AbstractNote.AI_SUGGESTION_STATUS, incomingStatus)
                             values.put(AbstractNote.AI_REVIEWED_AT, incomingReviewedAt)

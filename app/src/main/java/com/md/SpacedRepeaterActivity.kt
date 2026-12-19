@@ -196,6 +196,7 @@ class SpacedRepeaterActivity
         super.onStop()
 
         maybeStopTone()
+        TtsSpeaker.releaseEphemeralEngine()
     }
 
     // These never happen with mpop override:

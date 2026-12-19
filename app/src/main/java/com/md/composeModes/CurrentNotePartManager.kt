@@ -123,7 +123,9 @@ class CurrentNotePartManager @Inject constructor(
                 old.markedForReviewAt != updated.markedForReviewAt ||
                 old.aiHint != updated.aiHint ||
                 old.aiFeedbackAudio != updated.aiFeedbackAudio ||
-                old.aiFeedbackAudioTranscript != updated.aiFeedbackAudioTranscript
+                old.aiFeedbackAudioTranscript != updated.aiFeedbackAudioTranscript ||
+                old.questionLocale != updated.questionLocale ||
+                old.answerLocale != updated.answerLocale
         if (changed) {
             noteStateFlow.value = current.copy(
                 currentNote = updated,

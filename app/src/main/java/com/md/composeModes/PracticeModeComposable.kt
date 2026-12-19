@@ -66,6 +66,7 @@ import com.md.modesetters.PracticeModeStateHandler
 import com.md.composeModes.WorkingMemoryScreen.LARGE_TAP_AREA_LABEL
 import com.md.composeStyles.ButtonStyles
 import com.md.modesetters.DeckLoadManager
+import com.md.modesetters.NoteLocale
 import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
 import com.md.utils.KeepScreenOn
@@ -360,10 +361,29 @@ class PracticeModeComposerManager @Inject constructor(
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                val partLocaleBadge = NoteLocale.shortBadge(
+                                    if (isAnswer) currentNote?.answerLocale else currentNote?.questionLocale
+                                )
+                                val ttsForPart = if (isAnswer) {
+                                    currentNote?.isUseTtsForAnswer == true
+                                } else {
+                                    currentNote?.isUseTtsForQuestion == true
+                                }
                                 if (currentNote?.aiSuggestionStatus == AbstractNote.AI_STATUS_APPROVED) {
-                                    val ttsForPart = if (isAnswer) currentNote.isUseTtsForAnswer else currentNote.isUseTtsForQuestion
+                                    val statusText = when {
+                                        ttsForPart && partLocaleBadge != null -> "✨ Improved (TTS • $partLocaleBadge)"
+                                        ttsForPart -> "✨ Improved (TTS)"
+                                        partLocaleBadge != null -> "✨ Improved ($partLocaleBadge)"
+                                        else -> "✨ Improved"
+                                    }
                                     Text(
-                                        text = if (ttsForPart) "✨ Improved (TTS)" else "✨ Improved",
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                } else if (partLocaleBadge != null) {
+                                    Text(
+                                        text = if (ttsForPart) "🌐 TTS • $partLocaleBadge" else "🌐 $partLocaleBadge",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.tertiary
                                     )
@@ -527,16 +547,18 @@ class PracticeModeComposerManager @Inject constructor(
                             )
                             androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(12.dp))
                             if (!activeNote?.effectiveQuestionText.isNullOrBlank()) {
+                                val qLocPrefix = NoteLocale.shortBadge(activeNote?.questionLocale)?.let { "[$it] " }.orEmpty()
                                 Text(
-                                    text = "Q: ${activeNote!!.effectiveQuestionText}",
+                                    text = "Q: $qLocPrefix${activeNote!!.effectiveQuestionText}",
                                     style = MaterialTheme.typography.bodyLarge,
                                     textAlign = TextAlign.Center
                                 )
                             }
                             if (!activeNote?.effectiveAnswerText.isNullOrBlank()) {
+                                val aLocPrefix = NoteLocale.shortBadge(activeNote?.answerLocale)?.let { "[$it] " }.orEmpty()
                                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "A: ${activeNote!!.effectiveAnswerText}",
+                                    text = "A: $aLocPrefix${activeNote!!.effectiveAnswerText}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center
                                 )

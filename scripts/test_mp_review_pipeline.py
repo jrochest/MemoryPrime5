@@ -324,6 +324,315 @@ class MpReviewPipelineTest(unittest.TestCase):
                 mp_review.REVIEWS_DIR = old_reviews
                 mp_review.REVIEWED_IDS_FILE = old_reviewed_file
 
+    def test_audit_rejects_splits_and_retire_and_merge_writes_flagged_leeches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_dir = os.path.join(tmp, "leech_batch")
+            os.makedirs(batch_dir, exist_ok=True)
+            in_notes = [
+                {
+                    "id": 701,
+                    "deck": "New Trivia (saved) active",
+                    "lapses": 6,
+                    "questionTranscript": "What is MRSA?",
+                    "answerTranscript": "A drug-resistant staph bacterium.",
+                }
+            ]
+            with open(os.path.join(batch_dir, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+
+            bad_out = [
+                {
+                    "id": 701,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "What is MRSA?",
+                    "suggestedAnswer": "A drug-resistant staph bacterium.",
+                    "hint": "Common hospital-acquired beta-lactam superbug.",
+                    "suggestRetire": True,
+                    "proposedSplits": [{"question": "Q2", "answer": "A2"}],
+                }
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(bad_out, f)
+
+            bad_res = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            errs = "\n".join(bad_res["errors"])
+            self.assertIn("suggestRetire is disabled", errs)
+            self.assertIn("proposedSplits is disabled", errs)
+
+            good_out = [
+                {
+                    "id": 701,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "What is MRSA?",
+                    "suggestedAnswer": "A drug-resistant staph bacterium.",
+                    "hint": "Common hospital-acquired beta-lactam superbug.",
+                    "flagLeech": True,
+                    "leechReason": "6 lapses — consider reviewing yourself.",
+                }
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(good_out, f)
+
+            ok_res = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            self.assertEqual(ok_res["errors"], [])
+            self.assertEqual(ok_res["stats"]["flaggedLeeches"], 1)
+
+            old_reviews = mp_review.REVIEWS_DIR
+            old_reviewed_file = mp_review.REVIEWED_IDS_FILE
+            try:
+                mp_review.REVIEWS_DIR = tmp
+                mp_review.REVIEWED_IDS_FILE = os.path.join(tmp, "reviewed_ids.json")
+                ns = type(
+                    "Args",
+                    (),
+                    {
+                        "batch_id": "leech_batch",
+                        "include_transcripts": None,
+                        "tts_all": True,
+                        "stage_pending": False,
+                        "clear_marked": False,
+                        "force_update": True,
+                        "model": "test-model",
+                        "output": None,
+                        "no_default_output": True,
+                    },
+                )()
+                mp_review.cmd_merge(ns)
+                with open(os.path.join(batch_dir, "push_payload.json"), "r") as f:
+                    payload = json.load(f)
+                self.assertTrue(payload[0]["forceUpdate"])
+                with open(os.path.join(batch_dir, "flagged_leeches.json"), "r") as f:
+                    leeches = json.load(f)
+                self.assertEqual(len(leeches), 1)
+                self.assertEqual(leeches[0]["id"], 701)
+            finally:
+                mp_review.REVIEWS_DIR = old_reviews
+                mp_review.REVIEWED_IDS_FILE = old_reviewed_file
+
+    def test_action_report_prioritizes_active_marked_and_omits_leeches_and_runs(self):
+        state = {
+            "runs": [
+                {
+                    "timestamp": "2026-12-01 01:00",
+                    "note": "Routine nightly sync",
+                    "transcribed": 500,
+                    "reviewed": 500,
+                    "autoApplied": 500,
+                    "markedCount": 2,
+                    "backupPath": "/tmp/backup.db",
+                }
+            ],
+            "diagnosesById": {
+                "10": {
+                    "id": 10,
+                    "diagnosis": "Audio noun misheard.",
+                    "proposedQuestion": "Corrected Q?",
+                    "proposedAnswer": "Corrected A.",
+                }
+            },
+            "feedbackById": {
+                "10": {
+                    "id": 10,
+                    "deck": "Main Active",
+                    "signalKinds": ["edited_q"],
+                    "aiOriginalSuggestedQ": "Wrong Q?",
+                    "finalQ": "User Q?",
+                    "userEditedQ": True,
+                },
+                "20": {
+                    "id": 20,
+                    "deck": "Main Active",
+                    "signalKinds": ["feedback", "edited_q"],
+                    "aiOriginalSuggestedQ": "Pattern Q?",
+                    "finalQ": "Patent Q?",
+                    "userEditedQ": True,
+                    "feedback": "patent not pattern",
+                },
+            },
+            "ruleProposals": ["Keep domain nouns faithful to audio."],
+            "flaggedLeeches": {
+                "999": {
+                    "id": 999,
+                    "deck": "Main Active",
+                    "lapses": 15,
+                    "question": "Chronic leech card?",
+                    "answer": "Leech answer.",
+                    "reason": "15 lapses",
+                }
+            },
+        }
+        marked_items = [
+            {
+                "id": 10,
+                "deck": "Main Active",
+                "status": "approved",
+                "ttsMode": "tts_both",
+                "markedForReviewAt": 1700000001000,
+                "reviewModel": "test",
+                "questionAudio": "1.m4a",
+                "answerAudio": "2.m4a",
+                "originalTranscriptQ": "Orig Q?",
+                "originalTranscriptA": "Orig A.",
+                "finalQ": "User Q?",
+                "finalA": "Orig A.",
+                "dubiousReason": "",
+                "feedback": "",
+                "feedbackAudio": "",
+                "feedbackAudioTranscript": "",
+                "userEditedQ": True,
+                "userEditedA": False,
+                "aiOriginalSuggestedQ": "Wrong Q?",
+            },
+            {
+                "id": 11,
+                "deck": "Main Active",
+                "status": "approved",
+                "ttsMode": "tts_both",
+                "markedForReviewAt": 1700000000000,
+                "reviewModel": "test",
+                "questionAudio": "3.m4a",
+                "answerAudio": "4.m4a",
+                "originalTranscriptQ": "Voice Q?",
+                "originalTranscriptA": "Voice A.",
+                "finalQ": "Voice Q?",
+                "finalA": "Voice A.",
+                "dubiousReason": "",
+                "feedback": "",
+                "feedbackAudio": "5.m4a",
+                "feedbackAudioTranscript": "Please adjust this wording.",
+                "userEditedQ": False,
+                "userEditedA": False,
+            },
+            {
+                "id": 12,
+                "deck": "Archive (inactive)",
+                "status": "approved",
+                "ttsMode": "tts_both",
+                "markedForReviewAt": 1700000002000,
+                "reviewModel": "test",
+                "questionAudio": "",
+                "answerAudio": "",
+                "originalTranscriptQ": "Old archived Q?",
+                "originalTranscriptA": "Old archived A.",
+                "finalQ": "Old archived Q?",
+                "finalA": "Old archived A.",
+                "dubiousReason": "",
+                "feedback": "",
+                "feedbackAudio": "",
+                "feedbackAudioTranscript": "",
+                "userEditedQ": False,
+                "userEditedA": False,
+            },
+        ]
+
+        action_md = mp_review.render_action_markdown(state, marked_items)
+        # Voice-feedback active card (#11) is prioritized ahead of #10
+        self.assertLess(action_md.index("NOTE #11"), action_md.index("NOTE #10"))
+        # Inactive card (#12) is separated under the inactive section
+        self.assertIn("MARKED NOTES IN INACTIVE DECKS (1", action_md)
+        self.assertIn("**#12**", action_md)
+        # Rule proposal and non-duplicate feedback (#20) are prominently present
+        self.assertIn("Keep domain nouns faithful to audio.", action_md)
+        self.assertIn("NOTE #20", action_md)
+        self.assertNotIn("1. NOTE #10", action_md)  # deduplicated from Other Edits
+        # Run history and leech wall are omitted from the action-only report
+        self.assertNotIn("Routine nightly sync", action_md)
+        self.assertNotIn("Chronic leech card?", action_md)
+
+        cum_md = mp_review.render_cumulative_markdown(state, marked_items)
+        # Cumulative report puts Active Marked & Rule Updates BEFORE Run History & Leeches
+        self.assertLess(cum_md.index("Marked Notes for Discussion — Active Decks"), cum_md.index("Run History"))
+        self.assertLess(cum_md.index("Proposed `docs/note_rules.md` Updates"), cum_md.index("Flagged Leeches"))
+        self.assertIn("action_report.md", cum_md)
+
+    def test_per_part_locale_audit_and_merge(self):
+        self.assertEqual(mp_review.normalize_note_locale("es"), ("es", True))
+        self.assertEqual(mp_review.normalize_note_locale("es_mx"), ("es-MX", True))
+        self.assertEqual(mp_review.normalize_note_locale("en-US"), ("", True))
+        self.assertEqual(mp_review.normalize_note_locale("en, es"), ("", False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_dir = os.path.join(tmp, "locale_batch")
+            os.makedirs(batch_dir, exist_ok=True)
+            in_notes = [
+                {
+                    "id": 801,
+                    "deck": "Main Active",
+                    "questionTranscript": "How do you say good morning in Spanish?",
+                    "answerTranscript": "Buenos días.",
+                }
+            ]
+            with open(os.path.join(batch_dir, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+
+            # Mixed locale tag must fail audit
+            bad_out = [
+                {
+                    "id": 801,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "How do you say good morning in Spanish?",
+                    "suggestedAnswer": "Buenos días.",
+                    "hint": "Two-word daytime greeting.",
+                    "answerLocale": "en, es",
+                }
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(bad_out, f)
+            bad_res = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            self.assertTrue(any("invalid answerLocale" in e for e in bad_res["errors"]))
+
+            # Clean single locale tag passes audit and flows into push_payload.json
+            good_out = [
+                {
+                    "id": 801,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "How do you say good morning in Spanish?",
+                    "suggestedAnswer": "Buenos días.",
+                    "hint": "Two-word daytime greeting.",
+                    "questionLocale": "",
+                    "answerLocale": "es_mx",
+                }
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(good_out, f)
+            ok_res = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            self.assertEqual(ok_res["errors"], [])
+            self.assertEqual(ok_res["stats"]["localeTagged"], 1)
+
+            old_reviews = mp_review.REVIEWS_DIR
+            old_reviewed_file = mp_review.REVIEWED_IDS_FILE
+            try:
+                mp_review.REVIEWS_DIR = tmp
+                mp_review.REVIEWED_IDS_FILE = os.path.join(tmp, "reviewed_ids.json")
+                ns = type(
+                    "Args",
+                    (),
+                    {
+                        "batch_id": "locale_batch",
+                        "include_transcripts": None,
+                        "tts_all": True,
+                        "stage_pending": False,
+                        "clear_marked": False,
+                        "force_update": False,
+                        "model": "test-model",
+                        "output": None,
+                        "no_default_output": True,
+                    },
+                )()
+                mp_review.cmd_merge(ns)
+                with open(os.path.join(batch_dir, "push_payload.json"), "r") as f:
+                    payload = json.load(f)
+                self.assertEqual(payload[0]["questionLocale"], "")
+                self.assertEqual(payload[0]["answerLocale"], "es-MX")
+                self.assertTrue(payload[0]["useTtsForAnswer"])
+            finally:
+                mp_review.REVIEWS_DIR = old_reviews
+                mp_review.REVIEWED_IDS_FILE = old_reviewed_file
+
 
 if __name__ == "__main__":
     unittest.main()
