@@ -239,6 +239,23 @@ def verify_monotonic_history(new_db_path: str, ref_db_path: str) -> dict:
     }
 
 
+def save_daily_snapshot(db_path: str, backups_dir: str, day_tag: str | None = None) -> tuple[str, bool]:
+    """
+    Copies db_path to backups_dir/pixel_memory_droid_<YYYYMMDD>.db unless today's snapshot
+    already exists. Keeping the first snapshot of the day preserves the pre-push state when
+    sync-backup is re-run to verify a push (the latest state always lives in LOCAL_DB).
+    Returns (snapshot_path, created).
+    """
+    day_tag = day_tag or datetime.now().strftime("%Y%m%d")
+    snapshot_path = os.path.join(backups_dir, f"pixel_memory_droid_{day_tag}.db")
+    if os.path.exists(snapshot_path) and os.path.getsize(snapshot_path) > 0:
+        return snapshot_path, False
+    tmp_snap = snapshot_path + ".tmp"
+    shutil.copy2(db_path, tmp_snap)
+    os.replace(tmp_snap, snapshot_path)
+    return snapshot_path, True
+
+
 def _find_reference_backup_db() -> str | None:
     if os.path.exists(LOCAL_DB) and os.path.getsize(LOCAL_DB) > 0:
         return LOCAL_DB
@@ -319,11 +336,7 @@ def sync_backup_from_device(
 
     os.replace(tmp_db, LOCAL_DB)
 
-    day_tag = datetime.now().strftime("%Y%m%d")
-    snapshot_path = os.path.join(BACKUPS_DIR, f"pixel_memory_droid_{day_tag}.db")
-    tmp_snap = snapshot_path + ".tmp"
-    shutil.copy2(LOCAL_DB, tmp_snap)
-    os.replace(tmp_snap, snapshot_path)
+    snapshot_path, _ = save_daily_snapshot(LOCAL_DB, BACKUPS_DIR)
 
     # Also mirror private personal note rules into backups/ if present for easy portability.
     personal_rules = os.path.join(PRIVATE_DATA_DIR, "personal_note_rules.md")
@@ -859,6 +872,60 @@ def process_transcriptions(
     return False
 
 
+IMPORT_LOG_TAG = "TranscriptImport"
+IMPORT_OK_MARKER = "Successfully updated"
+IMPORT_FAIL_MARKERS = ("Error parsing or importing", "File does not exist", "No filePath provided")
+
+
+def classify_import_log(lines: list[str]) -> tuple[str, str]:
+    """Returns ("ok" | "failed" | "pending", matching_line) from TranscriptImportReceiver logcat lines."""
+    for line in reversed(lines):
+        text = line.strip()
+        if IMPORT_OK_MARKER in text:
+            return "ok", text
+        if any(marker in text for marker in IMPORT_FAIL_MARKERS):
+            return "failed", text
+    return "pending", ""
+
+
+def _device_epoch_seconds(serial: str | None) -> int | None:
+    cmd = ["adb"] + (["-s", serial] if serial else []) + ["shell", "date", "+%s"]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        return int(proc.stdout.strip())
+    except ValueError:
+        return None
+
+
+def await_import_result(serial: str | None, since_epoch: int | None, timeout_sec: float = 30.0) -> str:
+    """
+    The import broadcast returns before the receiver's background coroutine finishes, so poll
+    logcat for its final result line. Raises on a logged failure; returns "ok" or "unconfirmed".
+    """
+    if since_epoch is None:
+        print("IMPORT_UNCONFIRMED: could not read device clock to scope logcat.", file=sys.stderr)
+        return "unconfirmed"
+    cmd = ["adb"] + (["-s", serial] if serial else []) + [
+        "logcat", "-d", "-v", "raw", "-T", f"{since_epoch}.000", "-s", IMPORT_LOG_TAG,
+    ]
+    deadline = time.time() + timeout_sec
+    while True:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        status, line = classify_import_log(proc.stdout.splitlines())
+        if status == "ok":
+            print(f"IMPORT_OK: {line}")
+            return "ok"
+        if status == "failed":
+            raise RuntimeError(f"IMPORT_FAILED on device: {line}")
+        if time.time() >= deadline:
+            print(
+                f"IMPORT_UNCONFIRMED: no {IMPORT_LOG_TAG} result in logcat after {timeout_sec:.0f}s.",
+                file=sys.stderr,
+            )
+            return "unconfirmed"
+        time.sleep(0.5)
+
+
 def push_and_trigger(
     json_path: str | None = None,
     adb_serial: str | None = None,
@@ -883,11 +950,16 @@ def push_and_trigger(
     run_cmd(f"{adb} shell rm {tmp_path}")
 
     print("Triggering Android intent to ingest transcripts/AI reviews...")
+    # Back off 1s so device/host clock granularity can't hide the receiver's log line.
+    since_epoch = _device_epoch_seconds(resolved_serial)
+    if since_epoch is not None:
+        since_epoch -= 1
     intent_cmd = (
         f'{adb} shell am broadcast -p {APP_PACKAGE} '
         f'-a com.md.IMPORT_TRANSCRIPTS --es filePath "{internal_path}"'
     )
     run_cmd(intent_cmd)
+    await_import_result(resolved_serial, since_epoch)
     print("Done!")
 
 
@@ -1004,6 +1076,8 @@ def transcribe_feedback_audio(
         with open(out_p, "w") as f:
             json.dump(push_updates, f, indent=2)
         print(f"Wrote {len(push_updates)} feedback transcript update(s) to {out_p}")
+    elif output_path:
+        print(f"No new feedback transcripts to push ({len(cache)} cached); left {output_path} untouched.")
     else:
         print(f"Feedback audio cache updated ({len(cache)} total cached) at {cache_path}")
     return bool(push_updates)

@@ -100,5 +100,47 @@ class TranscriptionHardeningTest(unittest.TestCase):
                 self.assertEqual(json.load(f), [{"id": 1, "questionTranscript": "hello"}])
 
 
+class DailySnapshotTest(unittest.TestCase):
+    def test_first_snapshot_of_day_is_kept_on_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "live.db")
+            backups = os.path.join(tmp, "backups")
+            os.makedirs(backups)
+            with open(db, "wb") as f:
+                f.write(b"pre-push")
+            path, created = mac_transcriber.save_daily_snapshot(db, backups, day_tag="20260101")
+            self.assertTrue(created)
+
+            with open(db, "wb") as f:
+                f.write(b"post-push")
+            path2, created2 = mac_transcriber.save_daily_snapshot(db, backups, day_tag="20260101")
+            self.assertEqual(path, path2)
+            self.assertFalse(created2)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"pre-push")
+
+            _, created3 = mac_transcriber.save_daily_snapshot(db, backups, day_tag="20260102")
+            self.assertTrue(created3)
+
+
+class ImportLogClassificationTest(unittest.TestCase):
+    def test_success_line_is_ok(self):
+        lines = [
+            "Importing transcripts from /data/x.json in background...",
+            "Successfully updated 3 notes (newlyApplied=3, newlyPending=0, moved=0), created 0 TTS cards.",
+        ]
+        status, line = mac_transcriber.classify_import_log(lines)
+        self.assertEqual(status, "ok")
+        self.assertIn("updated 3 notes", line)
+
+    def test_error_line_is_failed(self):
+        lines = ["Importing transcripts from /data/x.json in background...", "Error parsing or importing transcripts"]
+        self.assertEqual(mac_transcriber.classify_import_log(lines)[0], "failed")
+
+    def test_in_progress_is_pending(self):
+        lines = ["Importing transcripts from /data/x.json in background..."]
+        self.assertEqual(mac_transcriber.classify_import_log(lines), ("pending", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

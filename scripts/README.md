@@ -60,16 +60,13 @@ Used by `.agents/skills/review-notes/SKILL.md` (both interactively and via the n
   ```
 * **Merge reviewed chunks into a push payload (auto-applies revised text + TTS by default; keeps original `.m4a` audio):**
   ```bash
-  python3 scripts/mp_review.py merge --batch-id my_batch [--clear-marked] [--stage-pending]
+  python3 scripts/mp_review.py merge --batch-id my_batch [--tts-all] [--force-update] [--clear-marked] [--stage-pending]
   ```
 * **Update the cumulative Markdown report (`~/MemoryPrimePrivate/reviews/cumulative_report.md`):**
   ```bash
-  python3 scripts/mp_review.py update-report --run-note "Nightly sync" --transcribed 10 --reviewed 25 --auto-applied 18
+  python3 scripts/mp_review.py update-report --run-note "Nightly sync" --transcribed 10 --reviewed 25 --auto-applied 18 [--leeches-json <path>]
   ```
-* **Convert approved split cards into a `createNew` TTS-only push payload:**
-  ```bash
-  python3 scripts/mp_review.py approve-splits [--splits-json <path>] [--indices 1,2]
-  ```
+* **Informational leech flagging & user ownership:** Automated splitting (`proposedSplits`) and retiring (`suggestRetire`) are disabled; optional `flagLeech` entries are logged in `cumulative_report.md` for user review.
 * **Archive and reset the cumulative report after reviewing with Antigravity:**
   ```bash
   python3 scripts/mp_review.py clear-report

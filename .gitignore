@@ -4621,3 +4621,5 @@
 .venv/
 Mac_MemoryPrimeData/
 update_transcripts.json
+__pycache__/
+*.pyc
