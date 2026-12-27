@@ -121,8 +121,9 @@ class DbNoteEditor {
     }
 
     /**
-     * Updates only the re-recorded audio part and resets AI review state so Gemini
-     * re-evaluates the updated recording.
+     * Updates only the re-recorded audio part (clearing stale transcript/AI text/locale on that
+     * side only) and resets ai_reviewed_at so Gemini/nightly sync re-evaluates it without
+     * disturbing the untouched side's TTS or approved AI text.
      */
     fun updateAudioPart(note: AbstractNote, partIsAnswer: Boolean) {
         val values = ContentValues().apply {
@@ -130,13 +131,29 @@ class DbNoteEditor {
                 put(AbstractNote.ANSWER, note.answer)
                 put(AbstractNote.ANSWER_AUDIO_UPDATED_AT, note.answerAudioUpdatedAt)
                 put(AbstractNote.USE_TTS_FOR_ANSWER, if (note.isUseTtsForAnswer) 1 else 0)
+                putNull(AbstractNote.ANSWER_TRANSCRIPT)
+                put(AbstractNote.ANSWER_TRANSCRIPT_CONFIDENCE, 0f)
+                put(AbstractNote.ANSWER_TRANSCRIPT_ATTEMPTED, 0L)
+                put(AbstractNote.ANSWER_TRANSCRIPT_FAIL_COUNT, 0)
+                put(AbstractNote.ANSWER_TRANSCRIPT_GENERATED_AT, 0L)
+                putNull(AbstractNote.ANSWER_TRANSCRIPT_MODEL)
+                putNull(AbstractNote.AI_SUGGESTED_ANSWER)
+                put(AbstractNote.ANSWER_LOCALE, "")
             } else {
                 put(AbstractNote.QUESTION, note.question)
                 put(AbstractNote.QUESTION_AUDIO_UPDATED_AT, note.questionAudioUpdatedAt)
                 put(AbstractNote.USE_TTS_FOR_QUESTION, if (note.isUseTtsForQuestion) 1 else 0)
+                putNull(AbstractNote.QUESTION_TRANSCRIPT)
+                put(AbstractNote.QUESTION_TRANSCRIPT_CONFIDENCE, 0f)
+                put(AbstractNote.QUESTION_TRANSCRIPT_ATTEMPTED, 0L)
+                put(AbstractNote.QUESTION_TRANSCRIPT_FAIL_COUNT, 0)
+                put(AbstractNote.QUESTION_TRANSCRIPT_GENERATED_AT, 0L)
+                putNull(AbstractNote.QUESTION_TRANSCRIPT_MODEL)
+                putNull(AbstractNote.AI_SUGGESTED_QUESTION)
+                put(AbstractNote.QUESTION_LOCALE, "")
             }
-            put(AbstractNote.AI_SUGGESTION_STATUS, AbstractNote.AI_STATUS_NONE)
-            put(AbstractNote.AI_REVIEWED_AT, 0L)
+            put(AbstractNote.AI_SUGGESTION_STATUS, note.aiSuggestionStatus)
+            put(AbstractNote.AI_REVIEWED_AT, note.aiReviewedAt)
         }
         updateValuesForNoteId(note.id, values)
     }

@@ -1,8 +1,7 @@
 """
 Antigravity run_workflow script: diligent restoration of previously split, list-trimmed,
 acronym-rewritten, or answer-altered flashcards back to faithful verbatim transcripts
-with verified Whisper fixes, verified Fact-check corrections, light disambiguations,
-and non-leaking subtle hints.
+with verified Whisper fixes, verified Fact-check corrections, and light disambiguations.
 
 Expected Args:
   - batch_id: str (e.g. "undo_tier1_splits_acronyms_20261127")
@@ -75,10 +74,9 @@ FOR EACH NOTE IN `{in_path}` (inspect `questionTranscript`, `answerTranscript`, 
 4. **Preserve & verify genuine Whisper/ASR fixes and `Fact-check:` corrections:**
    - If `currentAiAnswer` or `currentAiQuestion` differs significantly from `questionTranscript`/`answerTranscript` and you are unsure whether the previous review fixed a genuine Whisper mishearing or hallucinated/rewrote the answer, batch-convert those note IDs via `python3 {mp_review_py} to-wav --ids <id1,id2,...>` and listen via `read_file`! Do NOT discard a real audio-verified Whisper fix or a real `Fact-check:` correction (and re-verify doubtful `Fact-check:` claims with `search_web`!).
    - Also keep `useTtsForQuestion: false` / `useTtsForAnswer: false` whenever original audio is needed (real music/song/melody recognition, sound effects, foreign pronunciation contrasts, unintelligible audio), OR set `"notMusicConfirmed": true` when `SoundAnalysis` flagged high/medium music that is verified incidental background music (note `currentUseTtsQ` / `currentUseTtsA`!).
-5. **Light clarifications, NATO cues & subtle non-leaking hints:**
+5. **Light clarifications & NATO cues:**
    - Slight clarifications (e.g., concise domain prefix like `"In networking, ..."` or clear sibling disambiguation when compatible with the user's question/answer) are welcome — just never rewrite wholesale or change the answer.
    - Format spoken NATO cues accurately (`(Hint: Tango phrase)` etc.), preserving exact speaker scope.
-   - Always refresh `"hint"` (4–12 word zero-spoiler nudge, or `""` for strict 50/50 Yes/No or private numeric IDs) so it NEVER leaks any word or stem from the newly restored `suggestedAnswer`!
 6. **Hard Bans & Optional Leech Flag:**
    - NEVER emit `"proposedSplits"` or `"suggestRetire"`.
    - If `lapses >= 4` on a non-personal card, you may optionally set `"flagLeech": true` and `"leechReason": "..."`.
@@ -91,7 +89,6 @@ Valid JSON array with EVERY note ID from `{in_path}` in exact order (no skips/du
 - `"dubiousReason"` (string; `""` if `isDubious` is `false`)
 - `"suggestedQuestion"` (string)
 - `"suggestedAnswer"` (string)
-- `"hint"` (string — subtle on-demand hint, or `""` if intentionally blank)
 - Optional: `"useTtsForQuestion": false`, `"useTtsForAnswer": false`, `"notMusicConfirmed": true`, `"flagLeech": true`, `"leechReason": "..."`
 
 MANDATORY VALIDATION BEFORE FINISH:

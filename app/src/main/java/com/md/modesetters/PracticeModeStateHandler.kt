@@ -177,9 +177,9 @@ class PracticeModeStateHandler @Inject constructor(
                     // audio file once.
                     practiceModeViewModel.hasPlayedCurrentNotePartOrIgnoredAProceed.value = false
                     if (noteState.notePart.partIsAnswer ||
-                        practiceModeViewModel.revealedHintNoteIdFlow.value != noteState.currentNote.id
+                        practiceModeViewModel.hintRevealStateFlow.value?.noteId != noteState.currentNote.id
                     ) {
-                        practiceModeViewModel.revealedHintNoteIdFlow.value = null
+                        practiceModeViewModel.hintRevealStateFlow.value = null
                     }
                     repeatCoordinator.clearForNewNotePart()
                     MoveManager.replaceMoveJobWith(activity.lifecycleScope.launch(mainDispatcher) {
@@ -400,21 +400,26 @@ class PracticeModeStateHandler @Inject constructor(
     }
 
     /**
-     * Reveals and speaks the subtle on-demand hint for the current note (if available),
-     * postponing Q/A auto-repeat so the spoken hint is never interrupted.
+     * Advances and displays the next progressive initials-based hint step for the current note's
+     * answer (visual-only, no TTS), postponing Q/A auto-repeat so tapping Hint never overlaps replay.
      */
-    fun revealHintForCurrentNote(): String? {
+    fun revealNextHintStepForCurrentNote(): String? {
         postponePlaybackRepeat()
         val noteState = currentNotePartManager.noteStateFlow.value ?: return null
+        if (noteState.notePart.partIsAnswer) return null
         val note = noteState.currentNote
-        val hint = note.aiHint?.trim()?.takeIf { it.isNotEmpty() }
-        if (hint == null) {
-            TtsSpeaker.speak("No hint available")
-            return null
+        val answerText = note.effectiveAnswerText
+        val maxSteps = ProgressiveAnswerHint.maxSteps(answerText)
+        if (maxSteps <= 0) return null
+        val current = practiceModeViewModel.hintRevealStateFlow.value
+        val nextStep = if (current != null && current.noteId == note.id) {
+            (current.step + 1).coerceAtMost(maxSteps)
+        } else {
+            1
         }
-        practiceModeViewModel.revealedHintNoteIdFlow.value = note.id
-        TtsSpeaker.speak("Hint: $hint")
-        return hint
+        practiceModeViewModel.hintRevealStateFlow.value =
+            PracticeModeViewModel.HintRevealState(noteId = note.id, step = nextStep)
+        return ProgressiveAnswerHint.hintForStep(answerText, nextStep)
     }
 
     companion object {

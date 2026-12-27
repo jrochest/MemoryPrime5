@@ -1,5 +1,6 @@
 package com.md
 
+import com.md.composeModes.CurrentNotePartManager
 import com.md.composeModes.OldNoteTranscriptContent
 import com.md.composeModes.PracticeMode
 import com.md.modesetters.DeckInfo
@@ -48,6 +49,153 @@ class AiNoteFeaturesTest {
         note.aiSuggestionStatus = AbstractNote.AI_STATUS_DISMISSED
         assertEquals("Original question transcript", note.effectiveQuestionText)
         assertEquals("Original answer transcript", note.effectiveAnswerText)
+    }
+
+    @Test
+    fun effectiveText_healsApprovedSideWhenStatusIsNoneAndUseTtsIsTrue() {
+        val note = makeTestNote()
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_NONE
+        note.isUseTtsForQuestion = false
+        note.isUseTtsForAnswer = true
+
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Improved answer", note.effectiveAnswerText)
+
+        note.isUseTtsForQuestion = true
+        assertEquals("Improved question", note.effectiveQuestionText)
+
+        // Never overrides PENDING or DISMISSED even if TTS flag was somehow set.
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_PENDING
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Original answer transcript", note.effectiveAnswerText)
+
+        note.aiSuggestionStatus = AbstractNote.AI_STATUS_DISMISSED
+        assertEquals("Original question transcript", note.effectiveQuestionText)
+        assertEquals("Original answer transcript", note.effectiveAnswerText)
+    }
+
+    @Test
+    fun applyReRecordedAudio_keepsUntouchedSideIntact() {
+        // Re-recording Question on an approved Q+A TTS note leaves Answer completely untouched.
+        val noteQ = makeTestNote().apply {
+            aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
+            isUseTtsForQuestion = true
+            isUseTtsForAnswer = true
+            aiReviewedAt = 1_000L
+            questionLocale = "fr"
+            answerLocale = "es"
+            questionAudioUpdatedAt = 500L
+            answerAudioUpdatedAt = 600L
+        }
+        CurrentNotePartManager.applyReRecordedAudio(
+            note = noteQ,
+            partIsAnswer = false,
+            filename = "new_q.m4a",
+            nowMs = 2_000L,
+        )
+        assertEquals("new_q.m4a", noteQ.question)
+        assertEquals(2_000L, noteQ.questionAudioUpdatedAt)
+        assertFalse(noteQ.isUseTtsForQuestion)
+        assertEquals(null, noteQ.questionTranscript)
+        assertEquals(null, noteQ.aiSuggestedQuestion)
+        assertEquals("", noteQ.questionLocale)
+
+        assertEquals("456.m4a", noteQ.answer)
+        assertEquals(600L, noteQ.answerAudioUpdatedAt)
+        assertTrue(noteQ.isUseTtsForAnswer)
+        assertEquals("Original answer transcript", noteQ.answerTranscript)
+        assertEquals("Improved answer", noteQ.aiSuggestedAnswer)
+        assertEquals("es", noteQ.answerLocale)
+        assertEquals("Improved answer", noteQ.effectiveAnswerText)
+        assertEquals(AbstractNote.AI_STATUS_APPROVED, noteQ.aiSuggestionStatus)
+        assertEquals(0L, noteQ.aiReviewedAt)
+
+        // Symmetric check: re-recording Answer leaves Question untouched.
+        val noteA = makeTestNote().apply {
+            aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
+            isUseTtsForQuestion = true
+            isUseTtsForAnswer = true
+            aiReviewedAt = 1_000L
+            questionLocale = "fr"
+            answerLocale = "es"
+        }
+        CurrentNotePartManager.applyReRecordedAudio(
+            note = noteA,
+            partIsAnswer = true,
+            filename = "new_a.m4a",
+            nowMs = 3_000L,
+        )
+        assertEquals("new_a.m4a", noteA.answer)
+        assertEquals(3_000L, noteA.answerAudioUpdatedAt)
+        assertFalse(noteA.isUseTtsForAnswer)
+        assertEquals(null, noteA.answerTranscript)
+        assertEquals(null, noteA.aiSuggestedAnswer)
+        assertEquals("", noteA.answerLocale)
+
+        assertEquals("123.m4a", noteA.question)
+        assertTrue(noteA.isUseTtsForQuestion)
+        assertEquals("Improved question", noteA.effectiveQuestionText)
+        assertEquals("fr", noteA.questionLocale)
+        assertEquals(AbstractNote.AI_STATUS_APPROVED, noteA.aiSuggestionStatus)
+        assertEquals(0L, noteA.aiReviewedAt)
+
+        // If the untouched Answer had no approved AI/TTS state, status drops to NONE.
+        val noteNoOtherAi = makeTestNote().apply {
+            aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
+            isUseTtsForQuestion = true
+            isUseTtsForAnswer = false
+            aiSuggestedAnswer = null
+        }
+        CurrentNotePartManager.applyReRecordedAudio(
+            note = noteNoOtherAi,
+            partIsAnswer = false,
+            filename = "new_q2.m4a",
+            nowMs = 4_000L,
+        )
+        assertEquals(AbstractNote.AI_STATUS_NONE, noteNoOtherAi.aiSuggestionStatus)
+        assertEquals(0L, noteNoOtherAi.aiReviewedAt)
+    }
+
+    @Test
+    fun geminiResolvePostEvalFields_preservesUntouchedAnswerWhenQuestionReRecorded() {
+        val candidate = GeminiNoteWorker.CandidateNote(
+            id = 42,
+            questionFile = "new_q.m4a",
+            answerFile = "456.m4a",
+            existingQuestionTranscript = null,
+            existingAnswerTranscript = "Original answer",
+            currentSuggestionStatus = AbstractNote.AI_STATUS_APPROVED,
+            aiDecidedAt = 500L,
+            useTtsForQuestion = false,
+            useTtsForAnswer = true,
+            questionAudioUpdatedAt = 2_000L,
+            answerAudioUpdatedAt = 600L,
+            aiReviewedAt = 0L,
+            existingSuggestedQuestion = null,
+            existingSuggestedAnswer = "Approved answer text",
+            existingQuestionLocale = "",
+            existingAnswerLocale = "es",
+        )
+        val eval = GeminiNoteWorker.GeminiNoteEvaluation(
+            questionTranscript = "Updated question?",
+            answerTranscript = "Re-transcribed answer",
+            isDubious = false,
+            dubiousReason = "",
+            suggestedQuestion = "Updated question?",
+            suggestedAnswer = "Changed answer text",
+            questionLocale = "",
+            answerLocale = "",
+        )
+
+        val resolved = GeminiNoteWorker.resolvePostEvalFields(candidate, eval)
+        assertTrue(resolved.applyAiFields)
+        assertTrue(resolved.updateQuestionFields)
+        assertFalse(resolved.updateAnswerFields)
+        assertEquals("Updated question?", resolved.stagedQuestion)
+        assertEquals("Approved answer text", resolved.stagedAnswer)
+        assertTrue(resolved.useTtsForAnswer)
+        assertEquals("es", resolved.answerLocale)
+        assertEquals(AbstractNote.AI_STATUS_APPROVED, resolved.newStatus)
     }
 
     @Test
@@ -162,6 +310,30 @@ class AiNoteFeaturesTest {
         assertEquals("Easy", ExternalClickCounter.commandDisplayLabel(7))
         assertEquals("Hard", ExternalClickCounter.commandDisplayLabel(8))
         assertEquals(null, ExternalClickCounter.commandDisplayLabel(9))
+    }
+
+    @Test
+    fun tapNavigation_stepsForwardBackwardAndCancelsOnFourPlus() {
+        assertEquals(null, ExternalClickCounter.actionForTapCount(0))
+        assertEquals(ExternalClickCounter.TapGroupAction.STEP_FORWARD, ExternalClickCounter.actionForTapCount(1))
+        assertEquals(ExternalClickCounter.TapGroupAction.EXECUTE, ExternalClickCounter.actionForTapCount(2))
+        assertEquals(ExternalClickCounter.TapGroupAction.STEP_BACKWARD, ExternalClickCounter.actionForTapCount(3))
+        assertEquals(ExternalClickCounter.TapGroupAction.CANCEL, ExternalClickCounter.actionForTapCount(4))
+        assertEquals(ExternalClickCounter.TapGroupAction.CANCEL, ExternalClickCounter.actionForTapCount(5))
+        assertEquals(ExternalClickCounter.TapGroupAction.CANCEL, ExternalClickCounter.actionForTapCount(8))
+
+        // Forward progression wraps 8 -> 1 and starts from 0 -> 1.
+        assertEquals(1, ExternalClickCounter.nextCommand(0))
+        assertEquals(2, ExternalClickCounter.nextCommand(1))
+        assertEquals(8, ExternalClickCounter.nextCommand(7))
+        assertEquals(1, ExternalClickCounter.nextCommand(8))
+
+        // Backward progression goes Hard (8) -> Easy (7) -> ... -> Good (1) and wraps to Hard (8).
+        assertEquals(7, ExternalClickCounter.previousCommand(8))
+        assertEquals(6, ExternalClickCounter.previousCommand(7))
+        assertEquals(1, ExternalClickCounter.previousCommand(2))
+        assertEquals(8, ExternalClickCounter.previousCommand(1))
+        assertEquals(8, ExternalClickCounter.previousCommand(0))
     }
 
     @Test

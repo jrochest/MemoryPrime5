@@ -81,22 +81,66 @@ class CurrentNotePartManager @Inject constructor(
         notePart.clearRecordings()
      }
 
+    companion object {
+        /**
+         * Applies a newly re-recorded audio file to only the specified side while keeping
+         * the untouched side's audio, transcript, TTS flag, AI suggestion, and locale intact.
+         */
+        fun applyReRecordedAudio(
+            note: Note,
+            partIsAnswer: Boolean,
+            filename: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            val otherSideHasApprovedAi = if (partIsAnswer) {
+                note.aiSuggestionStatus == AbstractNote.AI_STATUS_APPROVED &&
+                    (!note.aiSuggestedQuestion.isNullOrBlank() || note.isUseTtsForQuestion)
+            } else {
+                note.aiSuggestionStatus == AbstractNote.AI_STATUS_APPROVED &&
+                    (!note.aiSuggestedAnswer.isNullOrBlank() || note.isUseTtsForAnswer)
+            }
+
+            if (partIsAnswer) {
+                note.answer = filename
+                note.answerAudioUpdatedAt = nowMs
+                note.isUseTtsForAnswer = false
+                note.answerTranscript = null
+                note.answerTranscriptConfidence = 0f
+                note.answerTranscriptAttempted = 0L
+                note.answerTranscriptFailCount = 0
+                note.answerTranscriptGeneratedAt = 0L
+                note.answerTranscriptModel = null
+                note.aiSuggestedAnswer = null
+                note.answerLocale = ""
+            } else {
+                note.question = filename
+                note.questionAudioUpdatedAt = nowMs
+                note.isUseTtsForQuestion = false
+                note.questionTranscript = null
+                note.questionTranscriptConfidence = 0f
+                note.questionTranscriptAttempted = 0L
+                note.questionTranscriptFailCount = 0
+                note.questionTranscriptGeneratedAt = 0L
+                note.questionTranscriptModel = null
+                note.aiSuggestedQuestion = null
+                note.questionLocale = ""
+            }
+
+            note.aiSuggestionStatus = if (otherSideHasApprovedAi) {
+                AbstractNote.AI_STATUS_APPROVED
+            } else {
+                AbstractNote.AI_STATUS_NONE
+            }
+            note.aiReviewedAt = 0L
+        }
+    }
+
     private fun updateAudioFilename(filename: String) {
         val noteState = checkNotNull(noteStateFlow.value)
         val note = checkNotNull(noteState.currentNote)
         val partIsAnswer = checkNotNull(noteState.notePart.partIsAnswer)
-        val nowMs = System.currentTimeMillis()
-        if (partIsAnswer) {
-            note.answer = filename
-            note.answerAudioUpdatedAt = nowMs
-            note.isUseTtsForAnswer = false
-        } else {
-            note.question = filename
-            note.questionAudioUpdatedAt = nowMs
-            note.isUseTtsForQuestion = false
-        }
-        note.aiSuggestionStatus = AbstractNote.AI_STATUS_NONE
-        note.aiReviewedAt = 0L
+        applyReRecordedAudio(note, partIsAnswer, filename, System.currentTimeMillis())
+        noteStateFlow.value = noteState.copy(version = noteState.version + 1L)
         deckLoadManager.get().updateNote(note, keepQueueLocation = true)
         DbNoteEditor.instance!!.updateAudioPart(note, partIsAnswer)
     }

@@ -474,14 +474,18 @@ public class AbstractNote {
 	}
 
 	public String getEffectiveQuestionText() {
-		if (aiSuggestionStatus == AI_STATUS_APPROVED && aiSuggestedQuestion != null && !aiSuggestedQuestion.trim().isEmpty()) {
+		boolean useSuggested = aiSuggestionStatus == AI_STATUS_APPROVED
+				|| (aiSuggestionStatus == AI_STATUS_NONE && useTtsForQuestion);
+		if (useSuggested && aiSuggestedQuestion != null && !aiSuggestedQuestion.trim().isEmpty()) {
 			return aiSuggestedQuestion;
 		}
 		return questionTranscript;
 	}
 
 	public String getEffectiveAnswerText() {
-		if (aiSuggestionStatus == AI_STATUS_APPROVED && aiSuggestedAnswer != null && !aiSuggestedAnswer.trim().isEmpty()) {
+		boolean useSuggested = aiSuggestionStatus == AI_STATUS_APPROVED
+				|| (aiSuggestionStatus == AI_STATUS_NONE && useTtsForAnswer);
+		if (useSuggested && aiSuggestedAnswer != null && !aiSuggestedAnswer.trim().isEmpty()) {
 			return aiSuggestedAnswer;
 		}
 		return answerTranscript;

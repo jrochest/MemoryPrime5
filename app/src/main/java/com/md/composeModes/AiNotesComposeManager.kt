@@ -388,12 +388,11 @@ class AiNotesComposeManager @Inject constructor(
                     stopPlayback()
                     editingImprovedNote = null
                 },
-                onSave = { newQ, newA, newHint, ttsQ, ttsA, qLoc, aLoc, feedback, keepMarked ->
+                onSave = { newQ, newA, ttsQ, ttsA, qLoc, aLoc, feedback, keepMarked ->
                     editingImprovedNote = null
                     val updated = noteToEdit.clone().apply {
                         aiSuggestedQuestion = newQ
                         aiSuggestedAnswer = newA
-                        aiHint = newHint
                         isUseTtsForQuestion = ttsQ
                         isUseTtsForAnswer = ttsA
                         questionLocale = NoteLocale.normalize(qLoc)
@@ -1097,14 +1096,6 @@ class AiNotesComposeManager @Inject constructor(
                 Text("AI A: $origA", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (!note.aiHint.isNullOrBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "💡 Subtle Hint: ${note.aiHint}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary
-            )
-        }
         if (!note.aiFeedback.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
@@ -1226,11 +1217,10 @@ class AiNotesComposeManager @Inject constructor(
         note: Note,
         onPreviewTts: (String, String) -> Unit,
         onDismiss: () -> Unit,
-        onSave: (String, String, String, Boolean, Boolean, String, String, String, Boolean) -> Unit
+        onSave: (String, String, Boolean, Boolean, String, String, String, Boolean) -> Unit
     ) {
         var qText by remember(note.id) { mutableStateOf(note.aiSuggestedQuestion ?: note.questionTranscript.orEmpty()) }
         var aText by remember(note.id) { mutableStateOf(note.aiSuggestedAnswer ?: note.answerTranscript.orEmpty()) }
-        var hintText by remember(note.id) { mutableStateOf(note.aiHint.orEmpty()) }
         var ttsQ by remember(note.id) { mutableStateOf(note.isUseTtsForQuestion) }
         var ttsA by remember(note.id) { mutableStateOf(note.isUseTtsForAnswer) }
         var qLocale by remember(note.id) { mutableStateOf(NoteLocale.normalize(note.questionLocale)) }
@@ -1254,14 +1244,6 @@ class AiNotesComposeManager @Inject constructor(
                         value = aText,
                         onValueChange = { aText = it },
                         label = { Text("Improved Answer") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = hintText,
-                        onValueChange = { hintText = it },
-                        label = { Text("Subtle Hint (on-demand)") },
-                        placeholder = { Text("Optional gentle nudge shown only if Hint is tapped") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
@@ -1327,7 +1309,6 @@ class AiNotesComposeManager @Inject constructor(
                     onSave(
                         qText.trim(),
                         aText.trim(),
-                        hintText.trim(),
                         ttsQ,
                         ttsA,
                         qLocale,

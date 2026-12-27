@@ -67,6 +67,7 @@ import com.md.composeModes.WorkingMemoryScreen.LARGE_TAP_AREA_LABEL
 import com.md.composeStyles.ButtonStyles
 import com.md.modesetters.DeckLoadManager
 import com.md.modesetters.NoteLocale
+import com.md.modesetters.ProgressiveAnswerHint
 import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
 import com.md.utils.KeepScreenOn
@@ -88,9 +89,10 @@ object WorkingMemoryScreen {
     val LARGE_TAP_AREA_LABEL = """
 Tap Navigation Guide:
 • Immediate Double Tap = Good / proceed
-• Single tap slowly to cycle through options (voice will confirm)
+• Single tap slowly to move forward through options (voice will confirm)
+• Triple tap to move backward through options (wraps to Hard)
 • Double tap to execute selected option
-• Triple tap to cancel anytime
+• Quadruple tap (4+) to cancel anytime
 
 Options (counted by slow taps):
 1: Good / proceed (normal recall)
@@ -114,9 +116,11 @@ enum class PracticeMode {
 
 @ActivityScoped
 class PracticeModeViewModel @Inject constructor() {
+    data class HintRevealState(val noteId: Int, val step: Int)
+
     val practiceStateFlow = MutableStateFlow(PracticeMode.Practicing)
     val hasPlayedCurrentNotePartOrIgnoredAProceed = MutableStateFlow(false)
-    val revealedHintNoteIdFlow = MutableStateFlow<Int?>(null)
+    val hintRevealStateFlow = MutableStateFlow<HintRevealState?>(null)
 
     data class Metrics(
         val notesPracticed: Int,
@@ -203,7 +207,7 @@ class PracticeModeComposerManager @Inject constructor(
                 interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
                 keepScreenOn.keepScreenOn()
                 activity.lowVolumeClickTone()
-                stateModel.revealHintForCurrentNote()
+                stateModel.revealNextHintStepForCurrentNote()
             },
             onMiddleButtonTapInPracticeMode = {
                 interactionProvider.mostRecentInteraction.value = InteractionType.TouchScreen
@@ -236,7 +240,7 @@ class PracticeModeComposerManager @Inject constructor(
 
         val noteState = currentNotePartManager.noteStateFlow.collectAsState()
         val notePart = noteState.value?.notePart
-        val revealedHintNoteId = practiceModeViewModel.revealedHintNoteIdFlow.collectAsState().value
+        val hintRevealState = practiceModeViewModel.hintRevealStateFlow.collectAsState().value
         val coroutineScope = rememberCoroutineScope()
 
         // Holds active/recorded voice feedback clips while in PracticeMode.RecordingFeedback.
@@ -369,7 +373,16 @@ class PracticeModeComposerManager @Inject constructor(
                                 } else {
                                     currentNote?.isUseTtsForQuestion == true
                                 }
-                                if (currentNote?.aiSuggestionStatus == AbstractNote.AI_STATUS_APPROVED) {
+                                val approvedPartText = if (isAnswer) {
+                                    currentNote?.aiSuggestedAnswer
+                                } else {
+                                    currentNote?.aiSuggestedQuestion
+                                }
+                                val partHasApprovedImprovement = !approvedPartText.isNullOrBlank() && (
+                                    currentNote?.aiSuggestionStatus == AbstractNote.AI_STATUS_APPROVED ||
+                                        (currentNote?.aiSuggestionStatus == AbstractNote.AI_STATUS_NONE && ttsForPart)
+                                    )
+                                if (partHasApprovedImprovement) {
                                     val statusText = when {
                                         ttsForPart && partLocaleBadge != null -> "✨ Improved (TTS • $partLocaleBadge)"
                                         ttsForPart -> "✨ Improved (TTS)"
@@ -401,11 +414,23 @@ class PracticeModeComposerManager @Inject constructor(
                                     )
                                 }
 
-                                val showRevealedHint = !isAnswer &&
+                                val currentHintStep = if (!isAnswer &&
                                     currentNote != null &&
-                                    revealedHintNoteId == currentNote.id &&
-                                    currentNote.hasAiHint()
-                                if (showRevealedHint) {
+                                    hintRevealState?.noteId == currentNote.id
+                                ) {
+                                    hintRevealState.step
+                                } else {
+                                    0
+                                }
+                                val revealedHintText = if (currentHintStep > 0) {
+                                    ProgressiveAnswerHint.hintForStep(
+                                        currentNote?.effectiveAnswerText,
+                                        currentHintStep
+                                    )
+                                } else {
+                                    null
+                                }
+                                if (!revealedHintText.isNullOrBlank()) {
                                     androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(12.dp))
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -413,7 +438,7 @@ class PracticeModeComposerManager @Inject constructor(
                                         modifier = Modifier.padding(horizontal = 16.dp)
                                     ) {
                                         Text(
-                                            text = "💡 Hint: ${currentNote!!.aiHint}",
+                                            text = "💡 Hint: $revealedHintText",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -737,8 +762,20 @@ class PracticeModeComposerManager @Inject constructor(
 
                     PracticeMode.Practicing -> {
                         val activeNote = noteState.value?.currentNote
-                        val hasHint = activeNote?.hasAiHint() == true
-                        val isHintShown = hasHint && revealedHintNoteId == activeNote?.id
+                        val isAnswerSide = notePart.partIsAnswer
+                        val maxHintSteps = if (!isAnswerSide) {
+                            ProgressiveAnswerHint.maxSteps(activeNote?.effectiveAnswerText)
+                        } else {
+                            0
+                        }
+                        val hasHint = maxHintSteps > 0
+                        val revealedStep = if (hasHint && activeNote != null && hintRevealState?.noteId == activeNote.id) {
+                            hintRevealState.step.coerceAtMost(maxHintSteps)
+                        } else {
+                            0
+                        }
+                        val isHintShown = revealedStep > 0
+                        val isHintComplete = hasHint && revealedStep >= maxHintSteps
                         Column(
                             modifier = bottomButtonModifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -751,8 +788,11 @@ class PracticeModeComposerManager @Inject constructor(
                             )
                             HintButton(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
+                                noteId = activeNote?.id,
+                                isAnswerSide = isAnswerSide,
                                 hasHint = hasHint,
                                 isHintShown = isHintShown,
+                                isHintComplete = isHintComplete,
                                 onHintTap = onHintTap
                             )
                         }
@@ -1101,8 +1141,11 @@ class PracticeModeComposerManager @Inject constructor(
     @Composable
     private fun HintButton(
         modifier: Modifier,
+        noteId: Int?,
+        isAnswerSide: Boolean,
         hasHint: Boolean,
         isHintShown: Boolean,
+        isHintComplete: Boolean,
         onHintTap: () -> Unit,
     ) {
         if (!hasHint) {
@@ -1120,27 +1163,57 @@ class PracticeModeComposerManager @Inject constructor(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "No hint yet",
+                        text = if (isAnswerSide) "Answer shown" else "No answer text",
                         style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center
                     )
                 }
             }
+        } else if (!isHintShown) {
+            androidx.compose.runtime.key(noteId) {
+                NTapButton(
+                    requiredTaps = 2,
+                    modifier = modifier,
+                    onTap = { stateModel.postponePlaybackRepeat() },
+                    onNTap = onHintTap,
+                    colors = ButtonStyles.MediumImportanceButtonColor()
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Hint",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Double tap for initials",
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
         } else {
-            NTapButton(
+            FilledTonalButton(
                 modifier = modifier,
-                onTap = { stateModel.postponePlaybackRepeat() },
-                onNTap = onHintTap,
-                colors = if (isHintShown) ButtonStyles.ImportantButtonColor() else ButtonStyles.MediumImportanceButtonColor()
+                shape = RoundedCornerShape(28.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                colors = ButtonStyles.ImportantButtonColor(),
+                onClick = {
+                    if (!isHintComplete) {
+                        onHintTap()
+                    } else {
+                        stateModel.postponePlaybackRepeat()
+                    }
+                }
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (isHintShown) "💡 Hint" else "Hint",
+                        text = "💡 Hint",
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = if (isHintShown) "Double tap to replay" else "Double tap for hint",
+                        text = if (isHintComplete) "Full answer shown" else "Tap for more",
                         style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center
                     )

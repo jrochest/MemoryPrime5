@@ -6,7 +6,7 @@ Personal preferences and goals (if any) are kept privately outside this repo at 
 
 ## Roles & Ownership
 - **The user owns:** adding or splitting new notes, deciding what is worth learning, and retiring or removing notes.
-- **The AI owns:** producing high-quality clean verbatim transcripts, rigorous fact-checking, slight clarifications/disambiguations, preserving NATO phonetic cues, TTS pronunciation hygiene, subtle on-demand hints, and optional informational leech flagging (`lapses >= 4`).
+- **The AI owns:** producing high-quality clean verbatim transcripts, rigorous fact-checking, slight clarifications/disambiguations, preserving NATO phonetic cues, TTS pronunciation hygiene, and optional informational leech flagging (`lapses >= 4`).
 - **Never** automatically split cards (`proposedSplits`), retire/move cards (`suggestRetire`), drop items from a user's answer, force acronym expansions/stripping, or change what the user chose to test.
 
 ## 1. Accurate Domain-Aware Transcription
@@ -73,7 +73,6 @@ Personal preferences and goals (if any) are kept privately outside this repo at 
     - **Ignore incidental background music:** Notes recorded with ambient/background music (such as at a gym/treadmill or with radio/TV playing in the background) on a non-music topic should still use clean TTS — do **not** keep original audio just because background music is audible.
 - If the original transcripts already reflect clean phrasing and accurate facts, set `isDubious = false` and keep `suggestedQuestion` / `suggestedAnswer` faithful to the clean transcripts.
 
-## 9. On-Demand Subtle Hints vs. `[Ambiguous]` In-Question Disambiguation
-Keep these two kinds of cues strictly distinct:
+## 9. `[Ambiguous]` In-Question Disambiguation & Dynamic Initials Hints
 - **In-Question Disambiguation (especially when marked `[Ambiguous]`):** If a question is genuinely ambiguous (multiple unrelated answers could fit, or the user tagged it `[Ambiguous]`), make a light clarifying tweak to `suggestedQuestion` (brief domain context, contrast with a confusable sibling, or preserving any spoken mnemonic cue) without changing the user's intended answer.
-- **On-Demand Subtle Hint (separate `hint` / `ai_hint` field):** Populate a short, subtle retrieval nudge (4–12 spoken words) by default that stays **hidden** during practice unless the learner explicitly taps **Hint**. A good subtle hint jogs tip-of-the-tongue memory (an association, etymology, related landmark/era, or contrast) **without leaking any non-stopword or stem from `suggestedAnswer`**, and complements (never repeats) any in-question NATO cue. Leave `hint` blank (`""`) only for strict 50/50 binary choices or private numeric IDs where no non-spoiler cue makes sense.
+- **On-Demand Hints are generated dynamically:** Practice mode's on-demand **Hint** button automatically generates progressive initials directly from the answer text (e.g., `A_ W_` → `Al_ W_` → `Al_ Wa_`, visual-only with no TTS). AI review no longer authors separate `ai_hint` text.

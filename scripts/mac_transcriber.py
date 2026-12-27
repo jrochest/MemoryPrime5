@@ -577,6 +577,21 @@ def process_transcriptions(
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
+    note_cols = {r[1] for r in cursor.execute("PRAGMA table_info(notes)").fetchall()}
+    has_audio_updated_cols = (
+        "question_audio_updated_at" in note_cols
+        and "answer_audio_updated_at" in note_cols
+    )
+    has_transcript_gen_cols = (
+        "question_transcript_generated_at" in note_cols
+        and "answer_transcript_generated_at" in note_cols
+    )
+    extra_select = ""
+    if has_audio_updated_cols:
+        extra_select += ", question_audio_updated_at, answer_audio_updated_at"
+    if has_transcript_gen_cols:
+        extra_select += ", question_transcript_generated_at, answer_transcript_generated_at"
+
     target_ids_list: list[int] | None = None
     if ids_file is not None:
         target_ids_list = load_ids_file(ids_file)
@@ -589,7 +604,7 @@ def process_transcriptions(
         cursor.execute(
             f"""
             SELECT _id, question, answer, question_transcript, answer_transcript,
-                   question_transcript_model, answer_transcript_model
+                   question_transcript_model, answer_transcript_model{extra_select}
             FROM notes
             WHERE _id IN ({placeholders})
             """,
@@ -600,9 +615,9 @@ def process_transcriptions(
     elif retranscribe_recent is not None:
         effective_limit = retranscribe_recent if limit is None else min(limit, retranscribe_recent)
         cursor.execute(
-            """
+            f"""
             SELECT _id, question, answer, question_transcript, answer_transcript,
-                   question_transcript_model, answer_transcript_model
+                   question_transcript_model, answer_transcript_model{extra_select}
             FROM notes
             WHERE (question IS NOT NULL AND question != '')
                OR (answer IS NOT NULL AND answer != '')
@@ -615,9 +630,9 @@ def process_transcriptions(
     elif update_legacy:
         effective_limit = limit if limit is not None else 15000
         cursor.execute(
-            """
+            f"""
             SELECT _id, question, answer, question_transcript, answer_transcript,
-                   question_transcript_model, answer_transcript_model
+                   question_transcript_model, answer_transcript_model{extra_select}
             FROM notes
             WHERE (
                 question IS NOT NULL AND question != '' AND question_transcript IS NOT NULL
@@ -640,12 +655,19 @@ def process_transcriptions(
         )
         notes = cursor.fetchall()
     else:
-        sql = """
+        rerec_clause = ""
+        if has_audio_updated_cols and has_transcript_gen_cols:
+            rerec_clause = """
+               OR (question IS NOT NULL AND question != '' AND COALESCE(question_audio_updated_at, 0) > COALESCE(question_transcript_generated_at, 0))
+               OR (answer IS NOT NULL AND answer != '' AND COALESCE(answer_audio_updated_at, 0) > COALESCE(answer_transcript_generated_at, 0))
+            """
+        sql = f"""
             SELECT _id, question, answer, question_transcript, answer_transcript,
-                   question_transcript_model, answer_transcript_model
+                   question_transcript_model, answer_transcript_model{extra_select}
             FROM notes
             WHERE (question IS NOT NULL AND question != '' AND (question_transcript IS NULL OR question_transcript = ''))
                OR (answer IS NOT NULL AND answer != '' AND (answer_transcript IS NULL OR answer_transcript = ''))
+               {rerec_clause}
             ORDER BY _id DESC
         """
         if limit is not None:
@@ -713,9 +735,18 @@ def process_transcriptions(
         percent_done = (idx / total_notes) * 100 if total_notes else 100.0
         progress_str = f"[{idx}/{total_notes} | {percent_done:.1f}%]"
 
+        q_upd = int(note["question_audio_updated_at"] or 0) if has_audio_updated_cols else 0
+        a_upd = int(note["answer_audio_updated_at"] or 0) if has_audio_updated_cols else 0
+        q_gen = int(note["question_transcript_generated_at"] or 0) if has_transcript_gen_cols else 0
+        a_gen = int(note["answer_transcript_generated_at"] or 0) if has_transcript_gen_cols else 0
+        q_rerecorded = q_upd > 0 and q_upd > q_gen
+        a_rerecorded = a_upd > 0 and a_upd > a_gen
+
         question_needs_update = False
         if question:
-            if target_ids_list is not None:
+            if q_rerecorded:
+                question_needs_update = True
+            elif target_ids_list is not None:
                 already_hq = "large-v3-turbo" in q_model.lower() or (
                     not include_gemini and q_model.lower().startswith("gemini")
                 )
@@ -729,7 +760,9 @@ def process_transcriptions(
 
         answer_needs_update = False
         if answer:
-            if target_ids_list is not None:
+            if a_rerecorded:
+                answer_needs_update = True
+            elif target_ids_list is not None:
                 already_hq = "large-v3-turbo" in a_model.lower() or (
                     not include_gemini and a_model.lower().startswith("gemini")
                 )

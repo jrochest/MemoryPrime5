@@ -158,6 +158,132 @@ class GeminiNoteWorker(
                 false to (e.message ?: e.javaClass.simpleName)
             }
         }
+
+        internal fun resolvePostEvalFields(
+            candidate: CandidateNote,
+            eval: GeminiNoteEvaluation,
+        ): ResolvedEvalUpdate {
+            val qClearedForReRecord = candidate.questionAudioUpdatedAt > 0L &&
+                candidate.existingQuestionTranscript.isNullOrBlank() &&
+                candidate.existingSuggestedQuestion.isNullOrBlank() &&
+                !candidate.useTtsForQuestion
+            val aClearedForReRecord = candidate.answerAudioUpdatedAt > 0L &&
+                candidate.existingAnswerTranscript.isNullOrBlank() &&
+                candidate.existingSuggestedAnswer.isNullOrBlank() &&
+                !candidate.useTtsForAnswer
+            val qReRecorded = (candidate.aiReviewedAt > 0L && candidate.questionAudioUpdatedAt > candidate.aiReviewedAt) ||
+                qClearedForReRecord
+            val aReRecorded = (candidate.aiReviewedAt > 0L && candidate.answerAudioUpdatedAt > candidate.aiReviewedAt) ||
+                aClearedForReRecord
+            val anyReRecorded = qReRecorded || aReRecorded
+            val maxAudioUpdatedAt = maxOf(candidate.questionAudioUpdatedAt, candidate.answerAudioUpdatedAt)
+
+            val userManuallyLocked = if (anyReRecorded) {
+                candidate.aiDecidedAt >= maxAudioUpdatedAt
+            } else {
+                candidate.aiDecidedAt > 0L ||
+                    candidate.currentSuggestionStatus == AbstractNote.AI_STATUS_APPROVED ||
+                    candidate.currentSuggestionStatus == AbstractNote.AI_STATUS_DISMISSED
+            }
+
+            if (userManuallyLocked) {
+                return ResolvedEvalUpdate(
+                    applyAiFields = false,
+                    updateQuestionFields = false,
+                    updateAnswerFields = false,
+                    stagedQuestion = candidate.existingSuggestedQuestion.orEmpty(),
+                    stagedAnswer = candidate.existingSuggestedAnswer.orEmpty(),
+                    useTtsForQuestion = candidate.useTtsForQuestion,
+                    useTtsForAnswer = candidate.useTtsForAnswer,
+                    questionLocale = candidate.existingQuestionLocale,
+                    answerLocale = candidate.existingAnswerLocale,
+                    newStatus = candidate.currentSuggestionStatus,
+                    newlyApplied = false,
+                )
+            }
+
+            val answerHasApprovedOrTts = !candidate.existingSuggestedAnswer.isNullOrBlank() || candidate.useTtsForAnswer
+            val questionHasApprovedOrTts = !candidate.existingSuggestedQuestion.isNullOrBlank() || candidate.useTtsForQuestion
+            val preserveAnswer = qReRecorded && !aReRecorded && answerHasApprovedOrTts
+            val preserveQuestion = aReRecorded && !qReRecorded && questionHasApprovedOrTts
+
+            val updateQuestionFields = !preserveQuestion
+            val updateAnswerFields = !preserveAnswer
+
+            val hasMeaningfulRewrite =
+                (updateQuestionFields && eval.suggestedQuestion.isNotEmpty() && eval.suggestedQuestion != eval.questionTranscript) ||
+                    (updateAnswerFields && eval.suggestedAnswer.isNotEmpty() && eval.suggestedAnswer != eval.answerTranscript)
+            val shouldFlagForReview = eval.isDubious || hasMeaningfulRewrite
+
+            val stagedQuestion = if (preserveQuestion) {
+                candidate.existingSuggestedQuestion?.takeIf { it.isNotBlank() }
+                    ?: eval.suggestedQuestion.ifEmpty { eval.questionTranscript }
+            } else {
+                eval.suggestedQuestion.ifEmpty { eval.questionTranscript }
+            }
+
+            val stagedAnswer = if (preserveAnswer) {
+                candidate.existingSuggestedAnswer?.takeIf { it.isNotBlank() }
+                    ?: eval.suggestedAnswer.ifEmpty { eval.answerTranscript }
+            } else {
+                eval.suggestedAnswer.ifEmpty { eval.answerTranscript }
+            }
+
+            val questionLocale = if (preserveQuestion) {
+                candidate.existingQuestionLocale
+            } else {
+                eval.questionLocale
+            }
+            val answerLocale = if (preserveAnswer) {
+                candidate.existingAnswerLocale
+            } else {
+                eval.answerLocale
+            }
+
+            val sideWantsApproved = shouldFlagForReview ||
+                (updateQuestionFields && eval.questionLocale.isNotEmpty()) ||
+                (updateAnswerFields && eval.answerLocale.isNotEmpty())
+            val existingOtherSideApproved =
+                (preserveAnswer && (candidate.useTtsForAnswer || !candidate.existingSuggestedAnswer.isNullOrBlank())) ||
+                    (preserveQuestion && (candidate.useTtsForQuestion || !candidate.existingSuggestedQuestion.isNullOrBlank()))
+
+            val newStatus = if (sideWantsApproved || existingOtherSideApproved) {
+                AbstractNote.AI_STATUS_APPROVED
+            } else {
+                AbstractNote.AI_STATUS_NONE
+            }
+
+            val useTtsForQuestion = when {
+                preserveQuestion -> candidate.useTtsForQuestion
+                newStatus == AbstractNote.AI_STATUS_APPROVED && sideWantsApproved -> stagedQuestion.isNotBlank()
+                else -> candidate.useTtsForQuestion
+            }
+            val useTtsForAnswer = when {
+                preserveAnswer -> candidate.useTtsForAnswer
+                newStatus == AbstractNote.AI_STATUS_APPROVED && sideWantsApproved -> stagedAnswer.isNotBlank()
+                else -> candidate.useTtsForAnswer
+            }
+
+            val finalStatus = if (newStatus == AbstractNote.AI_STATUS_APPROVED || useTtsForQuestion || useTtsForAnswer) {
+                AbstractNote.AI_STATUS_APPROVED
+            } else {
+                AbstractNote.AI_STATUS_NONE
+            }
+
+            return ResolvedEvalUpdate(
+                applyAiFields = true,
+                updateQuestionFields = updateQuestionFields,
+                updateAnswerFields = updateAnswerFields,
+                stagedQuestion = stagedQuestion,
+                stagedAnswer = stagedAnswer,
+                useTtsForQuestion = useTtsForQuestion,
+                useTtsForAnswer = useTtsForAnswer,
+                questionLocale = questionLocale,
+                answerLocale = answerLocale,
+                newStatus = finalStatus,
+                newlyApplied = sideWantsApproved && finalStatus == AbstractNote.AI_STATUS_APPROVED,
+            )
+        }
     }
 
     data class CandidateNote(
@@ -169,7 +295,28 @@ class GeminiNoteWorker(
         val currentSuggestionStatus: Int,
         val aiDecidedAt: Long,
         val useTtsForQuestion: Boolean,
-        val useTtsForAnswer: Boolean
+        val useTtsForAnswer: Boolean,
+        val questionAudioUpdatedAt: Long = 0L,
+        val answerAudioUpdatedAt: Long = 0L,
+        val aiReviewedAt: Long = 0L,
+        val existingSuggestedQuestion: String? = null,
+        val existingSuggestedAnswer: String? = null,
+        val existingQuestionLocale: String = "",
+        val existingAnswerLocale: String = "",
+    )
+
+    internal data class ResolvedEvalUpdate(
+        val applyAiFields: Boolean,
+        val updateQuestionFields: Boolean,
+        val updateAnswerFields: Boolean,
+        val stagedQuestion: String,
+        val stagedAnswer: String,
+        val useTtsForQuestion: Boolean,
+        val useTtsForAnswer: Boolean,
+        val questionLocale: String,
+        val answerLocale: String,
+        val newStatus: Int,
+        val newlyApplied: Boolean,
     )
 
     data class GeminiNoteEvaluation(
@@ -179,7 +326,6 @@ class GeminiNoteWorker(
         val dubiousReason: String,
         val suggestedQuestion: String,
         val suggestedAnswer: String,
-        val hint: String = "",
         val questionLocale: String = "",
         val answerLocale: String = "",
     )
@@ -356,7 +502,14 @@ class GeminiNoteWorker(
             AbstractNote.AI_SUGGESTION_STATUS,
             AbstractNote.AI_DECIDED_AT,
             AbstractNote.USE_TTS_FOR_QUESTION,
-            AbstractNote.USE_TTS_FOR_ANSWER
+            AbstractNote.USE_TTS_FOR_ANSWER,
+            AbstractNote.QUESTION_AUDIO_UPDATED_AT,
+            AbstractNote.ANSWER_AUDIO_UPDATED_AT,
+            AbstractNote.AI_REVIEWED_AT,
+            AbstractNote.AI_SUGGESTED_QUESTION,
+            AbstractNote.AI_SUGGESTED_ANSWER,
+            AbstractNote.QUESTION_LOCALE,
+            AbstractNote.ANSWER_LOCALE
         )
         val selection = """
             ((${AbstractNote.QUESTION} IS NOT NULL AND ${AbstractNote.QUESTION} != '')
@@ -385,6 +538,13 @@ class GeminiNoteWorker(
             val decidedIdx = c.getColumnIndex(AbstractNote.AI_DECIDED_AT)
             val ttsQIdx = c.getColumnIndex(AbstractNote.USE_TTS_FOR_QUESTION)
             val ttsAIdx = c.getColumnIndex(AbstractNote.USE_TTS_FOR_ANSWER)
+            val qUpdIdx = c.getColumnIndex(AbstractNote.QUESTION_AUDIO_UPDATED_AT)
+            val aUpdIdx = c.getColumnIndex(AbstractNote.ANSWER_AUDIO_UPDATED_AT)
+            val aiRevIdx = c.getColumnIndex(AbstractNote.AI_REVIEWED_AT)
+            val sugQIdx = c.getColumnIndex(AbstractNote.AI_SUGGESTED_QUESTION)
+            val sugAIdx = c.getColumnIndex(AbstractNote.AI_SUGGESTED_ANSWER)
+            val qLocIdx = c.getColumnIndex(AbstractNote.QUESTION_LOCALE)
+            val aLocIdx = c.getColumnIndex(AbstractNote.ANSWER_LOCALE)
 
             while (c.moveToNext()) {
                 list.add(
@@ -397,7 +557,14 @@ class GeminiNoteWorker(
                         currentSuggestionStatus = if (statusIdx != -1) c.getInt(statusIdx) else AbstractNote.AI_STATUS_NONE,
                         aiDecidedAt = if (decidedIdx != -1) c.getLong(decidedIdx) else 0L,
                         useTtsForQuestion = ttsQIdx != -1 && c.getInt(ttsQIdx) != 0,
-                        useTtsForAnswer = ttsAIdx != -1 && c.getInt(ttsAIdx) != 0
+                        useTtsForAnswer = ttsAIdx != -1 && c.getInt(ttsAIdx) != 0,
+                        questionAudioUpdatedAt = if (qUpdIdx != -1) c.getLong(qUpdIdx) else 0L,
+                        answerAudioUpdatedAt = if (aUpdIdx != -1) c.getLong(aUpdIdx) else 0L,
+                        aiReviewedAt = if (aiRevIdx != -1) c.getLong(aiRevIdx) else 0L,
+                        existingSuggestedQuestion = if (sugQIdx != -1) c.getString(sugQIdx) else null,
+                        existingSuggestedAnswer = if (sugAIdx != -1) c.getString(sugAIdx) else null,
+                        existingQuestionLocale = if (qLocIdx != -1) NoteLocale.normalize(c.getString(qLocIdx)) else "",
+                        existingAnswerLocale = if (aLocIdx != -1) NoteLocale.normalize(c.getString(aLocIdx)) else ""
                     )
                 )
             }
@@ -504,7 +671,6 @@ $rules
                     .put("dubiousReason", JSONObject().put("type", "string").put("description", "Concise explanation of why the note was flagged or improved (empty string if not dubious)."))
                     .put("suggestedQuestion", JSONObject().put("type", "string").put("description", "Clean verbatim question transcript with at most slight clarification/disambiguation (preserving any NATO phonetic first-letter hints and original question type), or the clean questionTranscript if no change is needed."))
                     .put("suggestedAnswer", JSONObject().put("type", "string").put("description", "Clean verbatim answer transcript preserving all spoken items and acronyms as spoken (only fixing audio mishearings, verbal filler, TTS pronunciation, or verified factual errors), or the clean answerTranscript if no change is needed."))
-                    .put("hint", JSONObject().put("type", "string").put("description", "Optional short, subtle on-demand retrieval hint (<= 10 words) that jogs memory without giving the answer away; shown only if the learner taps Hint (empty string if none fits)."))
                     .put("questionLocale", JSONObject().put("type", "string").put("description", "Single BCP-47 locale tag ONLY if the entire Question side is in one non-English language for native TTS (e.g. 'es', 'ja', 'fr', 'de'); empty string '' for English or mixed-language sides."))
                     .put("answerLocale", JSONObject().put("type", "string").put("description", "Single BCP-47 locale tag ONLY if the entire Answer side is in one non-English language for native TTS (e.g. 'es', 'ja', 'fr', 'de'); empty string '' for English or mixed-language sides."))
             )
@@ -517,7 +683,6 @@ $rules
                     .put("dubiousReason")
                     .put("suggestedQuestion")
                     .put("suggestedAnswer")
-                    .put("hint")
                     .put("questionLocale")
                     .put("answerLocale")
             )
@@ -577,7 +742,6 @@ $rules
                 dubiousReason = parsed.optString("dubiousReason", "").trim(),
                 suggestedQuestion = parsed.optString("suggestedQuestion", "").trim(),
                 suggestedAnswer = parsed.optString("suggestedAnswer", "").trim(),
-                hint = parsed.optString("hint", "").trim(),
                 questionLocale = NoteLocale.normalize(parsed.optString("questionLocale", "")),
                 answerLocale = NoteLocale.normalize(parsed.optString("answerLocale", "")),
             )
@@ -596,65 +760,60 @@ $rules
         val nowMs = System.currentTimeMillis()
         val values = ContentValues()
 
-        if (eval.questionTranscript.isNotEmpty()) {
+        val resolved = resolvePostEvalFields(candidate, eval)
+        val qClearedForReRecord = candidate.questionAudioUpdatedAt > 0L &&
+            candidate.existingQuestionTranscript.isNullOrBlank() &&
+            candidate.existingSuggestedQuestion.isNullOrBlank() &&
+            !candidate.useTtsForQuestion
+        val aClearedForReRecord = candidate.answerAudioUpdatedAt > 0L &&
+            candidate.existingAnswerTranscript.isNullOrBlank() &&
+            candidate.existingSuggestedAnswer.isNullOrBlank() &&
+            !candidate.useTtsForAnswer
+        val qReRecorded = (candidate.aiReviewedAt > 0L && candidate.questionAudioUpdatedAt > candidate.aiReviewedAt) ||
+            qClearedForReRecord
+        val aReRecorded = (candidate.aiReviewedAt > 0L && candidate.answerAudioUpdatedAt > candidate.aiReviewedAt) ||
+            aClearedForReRecord
+        val updateQTranscript = !(aReRecorded && !qReRecorded && !candidate.existingQuestionTranscript.isNullOrBlank())
+        val updateATranscript = !(qReRecorded && !aReRecorded && !candidate.existingAnswerTranscript.isNullOrBlank())
+
+        if (updateQTranscript && eval.questionTranscript.isNotEmpty()) {
             values.put(AbstractNote.QUESTION_TRANSCRIPT, eval.questionTranscript)
             values.put(AbstractNote.QUESTION_TRANSCRIPT_CONFIDENCE, 1.0f)
             values.put(AbstractNote.QUESTION_TRANSCRIPT_MODEL, model)
             values.put(AbstractNote.QUESTION_TRANSCRIPT_GENERATED_AT, nowMs)
         }
 
-        if (eval.answerTranscript.isNotEmpty()) {
+        if (updateATranscript && eval.answerTranscript.isNotEmpty()) {
             values.put(AbstractNote.ANSWER_TRANSCRIPT, eval.answerTranscript)
             values.put(AbstractNote.ANSWER_TRANSCRIPT_CONFIDENCE, 1.0f)
             values.put(AbstractNote.ANSWER_TRANSCRIPT_MODEL, model)
             values.put(AbstractNote.ANSWER_TRANSCRIPT_GENERATED_AT, nowMs)
         }
 
-        val hasMeaningfulRewrite =
-            (eval.suggestedQuestion.isNotEmpty() && eval.suggestedQuestion != eval.questionTranscript) ||
-                (eval.suggestedAnswer.isNotEmpty() && eval.suggestedAnswer != eval.answerTranscript)
-        val shouldFlagForReview = eval.isDubious || hasMeaningfulRewrite
-
         values.put(AbstractNote.AI_REVIEWED_AT, nowMs)
         values.put(AbstractNote.AI_REVIEW_MODEL, model)
 
-        var newlyApplied = false
-        val userManuallyLocked = candidate.aiDecidedAt > 0L ||
-            candidate.currentSuggestionStatus == AbstractNote.AI_STATUS_APPROVED ||
-            candidate.currentSuggestionStatus == AbstractNote.AI_STATUS_DISMISSED
-        if (!userManuallyLocked) {
-            values.put(AbstractNote.AI_IS_DUBIOUS, if (shouldFlagForReview) 1 else 0)
+        val newlyApplied = resolved.newlyApplied
+        if (resolved.applyAiFields) {
+            values.put(AbstractNote.AI_IS_DUBIOUS, if (eval.isDubious || resolved.newlyApplied) 1 else 0)
             values.put(AbstractNote.AI_DUBIOUS_REASON, eval.dubiousReason)
-            val stagedQuestion = eval.suggestedQuestion.ifEmpty { eval.questionTranscript }
-            val stagedAnswer = eval.suggestedAnswer.ifEmpty { eval.answerTranscript }
-            values.put(AbstractNote.AI_SUGGESTED_QUESTION, stagedQuestion)
-            values.put(AbstractNote.AI_SUGGESTED_ANSWER, stagedAnswer)
-            // Keep the AI's version separately so later user edits can be learned from.
-            values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION, stagedQuestion)
-            values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, stagedAnswer)
-            if (eval.hint.isNotEmpty()) {
-                values.put(AbstractNote.AI_HINT, eval.hint)
+            if (resolved.updateQuestionFields) {
+                values.put(AbstractNote.AI_SUGGESTED_QUESTION, resolved.stagedQuestion)
+                values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_QUESTION, resolved.stagedQuestion)
+                if (resolved.questionLocale.isNotEmpty()) {
+                    values.put(AbstractNote.QUESTION_LOCALE, resolved.questionLocale)
+                }
+                values.put(AbstractNote.USE_TTS_FOR_QUESTION, if (resolved.useTtsForQuestion) 1 else 0)
             }
-            if (eval.questionLocale.isNotEmpty()) {
-                values.put(AbstractNote.QUESTION_LOCALE, eval.questionLocale)
+            if (resolved.updateAnswerFields) {
+                values.put(AbstractNote.AI_SUGGESTED_ANSWER, resolved.stagedAnswer)
+                values.put(AbstractNote.AI_ORIGINAL_SUGGESTED_ANSWER, resolved.stagedAnswer)
+                if (resolved.answerLocale.isNotEmpty()) {
+                    values.put(AbstractNote.ANSWER_LOCALE, resolved.answerLocale)
+                }
+                values.put(AbstractNote.USE_TTS_FOR_ANSWER, if (resolved.useTtsForAnswer) 1 else 0)
             }
-            if (eval.answerLocale.isNotEmpty()) {
-                values.put(AbstractNote.ANSWER_LOCALE, eval.answerLocale)
-            }
-            val newStatus = if (shouldFlagForReview || eval.questionLocale.isNotEmpty() || eval.answerLocale.isNotEmpty()) {
-                AbstractNote.AI_STATUS_APPROVED
-            } else {
-                AbstractNote.AI_STATUS_NONE
-            }
-            values.put(AbstractNote.AI_SUGGESTION_STATUS, newStatus)
-            if (newStatus == AbstractNote.AI_STATUS_APPROVED) {
-                values.put(AbstractNote.USE_TTS_FOR_QUESTION, if (stagedQuestion.isNotBlank()) 1 else 0)
-                values.put(AbstractNote.USE_TTS_FOR_ANSWER, if (stagedAnswer.isNotBlank()) 1 else 0)
-                newlyApplied = true
-            } else {
-                values.put(AbstractNote.USE_TTS_FOR_QUESTION, 0)
-                values.put(AbstractNote.USE_TTS_FOR_ANSWER, 0)
-            }
+            values.put(AbstractNote.AI_SUGGESTION_STATUS, resolved.newStatus)
         }
 
         applicationContext.contentResolver.update(

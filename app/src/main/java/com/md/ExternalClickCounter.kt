@@ -95,8 +95,29 @@ class ExternalClickCounter
         return true
     }
 
+    enum class TapGroupAction {
+        STEP_FORWARD,
+        EXECUTE,
+        STEP_BACKWARD,
+        CANCEL,
+    }
+
     companion object {
         const val MAX_COMMAND_COUNT = 8
+
+        fun nextCommand(current: Int): Int =
+            if (current in 1 until MAX_COMMAND_COUNT) current + 1 else 1
+
+        fun previousCommand(current: Int): Int =
+            if (current in 2..MAX_COMMAND_COUNT) current - 1 else MAX_COMMAND_COUNT
+
+        fun actionForTapCount(tapCount: Int): TapGroupAction? = when {
+            tapCount <= 0 -> null
+            tapCount == 1 -> TapGroupAction.STEP_FORWARD
+            tapCount == 2 -> TapGroupAction.EXECUTE
+            tapCount == 3 -> TapGroupAction.STEP_BACKWARD
+            else -> TapGroupAction.CANCEL
+        }
 
         fun commandAnnouncement(command: Int, isCurrentNoteMarked: Boolean = false): String = when (command) {
             1 -> "good"
@@ -124,28 +145,29 @@ class ExternalClickCounter
     }
 
     private fun processTapGroup(tapCount: Int, handler: PracticeModeStateHandler) {
-        when {
-            tapCount == 1 -> {
-                // Single tap -> increment current slow click count, and voice it
-                var newCount = pendingCommandCount + 1
-                if (newCount > MAX_COMMAND_COUNT) newCount = 1
-                pendingCommandCount = newCount
+        when (actionForTapCount(tapCount)) {
+            TapGroupAction.STEP_FORWARD -> {
+                pendingCommandCount = nextCommand(pendingCommandCount)
                 handler.postponePlaybackRepeat()
                 announcePendingCommand()
             }
-            tapCount == 2 -> {
-                // Double tap -> enact command
+            TapGroupAction.EXECUTE -> {
                 if (pendingCommandCount == 0) {
                     pendingCommandCount = 1
                 }
                 executePendingCommand(handler)
             }
-            tapCount >= 3 -> {
-                // Triple tap -> reset
+            TapGroupAction.STEP_BACKWARD -> {
+                pendingCommandCount = previousCommand(pendingCommandCount)
+                handler.postponePlaybackRepeat()
+                announcePendingCommand()
+            }
+            TapGroupAction.CANCEL -> {
                 pendingCommandCount = 0
                 handler.postponePlaybackRepeat()
                 TtsSpeaker.speak("cancelled")
             }
+            null -> Unit
         }
     }
 

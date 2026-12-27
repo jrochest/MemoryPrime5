@@ -300,6 +300,7 @@ def cmd_export(args):
     has_ai_reviewed_at = "ai_reviewed_at" in cols
     has_tts_cols = "use_tts_for_question" in cols and "ai_suggestion_status" in cols
     has_locale_cols = "question_locale" in cols and "answer_locale" in cols
+    has_audio_updated_cols = "question_audio_updated_at" in cols and "answer_audio_updated_at" in cols
 
     deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
     deck_map = {str(r["_id"]): (r["name"] or f"Deck #{r['_id']}") for r in deck_rows}
@@ -328,6 +329,8 @@ def cmd_export(args):
         select_cols.extend(["ai_suggestion_status", "use_tts_for_question", "use_tts_for_answer"])
     if has_locale_cols:
         select_cols.extend(["question_locale", "answer_locale"])
+    if has_audio_updated_cols:
+        select_cols.extend(["question_audio_updated_at", "answer_audio_updated_at"])
 
     deck_filter = (args.deck or "").strip().lower()
 
@@ -407,7 +410,14 @@ def cmd_export(args):
             where_clauses.append("_id >= ?")
             params.append(args.min_id)
         if not args.include_reviewed and has_ai_reviewed_at:
-            where_clauses.append("(ai_reviewed_at IS NULL OR ai_reviewed_at = 0)")
+            if has_audio_updated_cols:
+                where_clauses.append(
+                    "(ai_reviewed_at IS NULL OR ai_reviewed_at = 0"
+                    " OR COALESCE(question_audio_updated_at, 0) > COALESCE(ai_reviewed_at, 0)"
+                    " OR COALESCE(answer_audio_updated_at, 0) > COALESCE(ai_reviewed_at, 0))"
+                )
+            else:
+                where_clauses.append("(ai_reviewed_at IS NULL OR ai_reviewed_at = 0)")
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
         sql = f"SELECT {', '.join(select_cols)} FROM notes {where_sql} ORDER BY _id DESC"
@@ -423,13 +433,20 @@ def cmd_export(args):
         if args.min_id is not None and n_id < args.min_id:
             continue
         if not args.include_reviewed:
-            if args.order == "queue":
-                already_approved = has_tts_cols and int(row["ai_suggestion_status"] or 0) == 2
-                if already_approved or str(n_id) in reviewed_ids:
-                    continue
-            else:
-                if str(n_id) in reviewed_ids:
-                    continue
+            ai_rev = int(row["ai_reviewed_at"] or 0) if has_ai_reviewed_at else 0
+            local_rev = int((reviewed_ids.get(str(n_id)) or {}).get("reviewedAt") or 0)
+            effective_rev = max(ai_rev, local_rev)
+            q_upd = int(row["question_audio_updated_at"] or 0) if has_audio_updated_cols else 0
+            a_upd = int(row["answer_audio_updated_at"] or 0) if has_audio_updated_cols else 0
+            has_fresh_rerecording = (q_upd > 0 and q_upd > effective_rev) or (a_upd > 0 and a_upd > effective_rev)
+            if not has_fresh_rerecording:
+                if args.order == "queue":
+                    already_approved = has_tts_cols and int(row["ai_suggestion_status"] or 0) == 2
+                    if already_approved or str(n_id) in reviewed_ids:
+                        continue
+                else:
+                    if str(n_id) in reviewed_ids:
+                        continue
 
         cat_str = str(row["category"] or "")
         deck_name = deck_map.get(cat_str, f"Deck #{cat_str}")
@@ -643,9 +660,6 @@ def cmd_merge(args):
                 entry["clearMarkedForReview"] = True
             if getattr(args, "force_update", False) or item.get("forceUpdate"):
                 entry["forceUpdate"] = True
-            hint_val = item.get("aiHint") if "aiHint" in item else item.get("hint")
-            if hint_val is not None:
-                entry["aiHint"] = str(hint_val).strip()
             has_q_loc = "questionLocale" in item
             has_a_loc = "answerLocale" in item
             if has_q_loc:
@@ -990,6 +1004,7 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
     has_fb_audio_col = "ai_feedback_audio" in cols
     has_fb_audio_trans_col = "ai_feedback_audio_transcript" in cols
     has_locale_cols = "question_locale" in cols and "answer_locale" in cols
+    has_audio_updated_cols = "question_audio_updated_at" in cols and "answer_audio_updated_at" in cols
     fb_audio_cache = load_feedback_audio_cache()
 
     deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
@@ -1035,6 +1050,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         select_cols.append("ai_feedback_audio_transcript")
     if has_locale_cols:
         select_cols.extend(["question_locale", "answer_locale"])
+    if has_audio_updated_cols:
+        select_cols.extend(["question_audio_updated_at", "answer_audio_updated_at"])
 
     order_terms = []
     if has_marked_col:
@@ -1436,8 +1453,6 @@ def render_action_markdown(state: dict, marked_items: list[dict]) -> str:
                 if item.get("answerLocale"):
                     loc_parts.append(f"A=`{item['answerLocale']}`")
                 lines.append(f"- **TTS LOCALE:** {', '.join(loc_parts)}")
-            if item.get("aiHint"):
-                lines.append(f"- **CURRENT HINT:** {item['aiHint']}")
             if orig_q != cur_q or orig_a != cur_a:
                 lines.append(f"- **ORIGINAL AUDIO Q:** {orig_q}")
                 lines.append(f"- **ORIGINAL AUDIO A:** {orig_a}")
@@ -1595,8 +1610,6 @@ def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
             if item["finalQ"] or item["finalA"]:
                 lines.append(f"- **Current AI Q:** **{item['finalQ'] or '(none)'}**")
                 lines.append(f"- **Current AI A:** **{item['finalA'] or '(none)'}**")
-            if item.get("aiHint"):
-                lines.append(f"- **Current Subtle Hint:** {item['aiHint']}")
             if item.get("questionLocale") or item.get("answerLocale"):
                 loc_parts = []
                 if item.get("questionLocale"):
@@ -2199,8 +2212,7 @@ def audit_reviewed_batch(
 ) -> dict:
     """
     Validates reviewed_chunk_*.json against chunk_*.json for schema, exact ID ordering,
-    zero hint answer-word/stem leaks, NATO first-letter alignment, TTS symbol hygiene,
-    and missed music clips.
+    NATO first-letter alignment, TTS symbol hygiene, and missed music clips.
     """
     if chunk_num is not None:
         chunk_nums = [int(chunk_num)]
@@ -2255,13 +2267,12 @@ def audit_reviewed_batch(
             nid = item.get("id")
             if nid is not None:
                 all_ids.append(int(nid))
-            for req in ("id", "isDubious", "dubiousReason", "suggestedQuestion", "suggestedAnswer", "hint"):
+            for req in ("id", "isDubious", "dubiousReason", "suggestedQuestion", "suggestedAnswer"):
                 if req not in item:
                     errors.append(f"Chunk {c:03d} #{nid}: missing key '{req}'")
 
             sq = str(item.get("suggestedQuestion") or "").strip()
             sa = str(item.get("suggestedAnswer") or "").strip()
-            hint = str(item.get("hint") or "").strip()
             dub = bool(item.get("isDubious"))
             dreason = str(item.get("dubiousReason") or "").strip()
 
@@ -2275,10 +2286,6 @@ def audit_reviewed_batch(
                 stats["isDubious"] += 1
                 if "fact-check" in dreason.lower() or "fact check" in dreason.lower():
                     stats["factChecks"] += 1
-            if hint:
-                stats["hintsPopulated"] += 1
-            else:
-                stats["hintsBlank"] += 1
             if item.get("suggestRetire"):
                 errors.append(
                     f"Chunk {c:03d} #{nid}: suggestRetire is disabled — user owns retiring notes; "
@@ -2308,7 +2315,7 @@ def audit_reviewed_batch(
                 stats["localeTagged"] += 1
 
             # Raw ALL_CAPS_UNDERSCORE check
-            for fn, txt in (("Q", sq), ("A", sa), ("H", hint)):
+            for fn, txt in (("Q", sq), ("A", sa)):
                 m = re.findall(r"\b[A-Z]{2,}_[A-Z0-9_]+\b", txt)
                 if m:
                     errors.append(f"Chunk {c:03d} #{nid} ({fn}): raw ALL_CAPS_UNDERSCORE identifier {m}")
@@ -2347,25 +2354,6 @@ def audit_reviewed_batch(
                     f"({(src or {}).get('answerMusicSummary', '')}); set useTtsForAnswer=false "
                     f"(or notMusicConfirmed=true if incidental background music on a non-music topic)"
                 )
-
-            # Subtle hint checks (length & zero answer-word/stem leak)
-            if hint:
-                h_words = _audit_tokenize(hint)
-                if len(h_words) > 15:
-                    errors.append(f"Chunk {c:03d} #{nid}: hint too long ({len(h_words)} words > 15)")
-                a_tokens = [w for w in _audit_tokenize(sa) if len(w) >= 3 and w not in AUDIT_STOPWORDS]
-                h_tokens = [w for w in h_words if len(w) >= 3 and w not in AUDIT_STOPWORDS]
-                a_stems = {_audit_stem(w): w for w in a_tokens}
-                leaked = []
-                for hw in h_tokens:
-                    if hw in a_tokens:
-                        leaked.append(f"exact:{hw}")
-                    else:
-                        hs = _audit_stem(hw)
-                        if len(hs) >= 4 and hs in a_stems and a_stems[hs] != hw:
-                            leaked.append(f"stem:{hw}~{a_stems[hs]}")
-                if leaked:
-                    errors.append(f"Chunk {c:03d} #{nid}: hint leaks answer word(s) {leaked}")
 
             # Reject disabled proposedSplits (user owns adding/splitting notes)
             raw_splits = item.get("proposedSplits")
@@ -2896,7 +2884,7 @@ def main():
 
     aud = subparsers.add_parser(
         "audit",
-        help="Validate reviewed_chunk_*.json files for schema, ID order, zero hint leaks, NATO cues, and TTS hygiene",
+        help="Validate reviewed_chunk_*.json files for schema, ID order, NATO cues, music flags, and TTS hygiene",
     )
     aud.add_argument("--batch-id", required=True, help="Batch folder name under reviews/")
     aud.add_argument("--chunk", type=int, default=None, help="Optional single chunk number to audit")

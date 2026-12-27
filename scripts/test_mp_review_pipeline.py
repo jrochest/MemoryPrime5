@@ -74,7 +74,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "Tightened wording.",
                     "suggestedQuestion": "In web security, what cryptographic protocol encrypts HTTP? (Hint: Tango acronym)",
                     "suggestedAnswer": "TLS.",
-                    "hint": "Successor to SSL operating at the transport layer.",
                 },
                 {
                     "id": 2,
@@ -82,7 +81,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "Question clip is a music snippet.",
                     "suggestedQuestion": "Identify this song snippet.",
                     "suggestedAnswer": "Example Song.",
-                    "hint": "Classic 1980s synth-pop opening riff.",
                     "useTtsForQuestion": False,
                 },
                 {
@@ -91,7 +89,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "",
                     "suggestedQuestion": "In Kotlin, what keyword declares an immutable reference?",
                     "suggestedAnswer": "Val.",
-                    "hint": "Short for value, contrasted with mutable var.",
                 },
             ]
             with open(os.path.join(tmp, "reviewed_chunk_001.json"), "w") as f:
@@ -99,7 +96,6 @@ class MpReviewPipelineTest(unittest.TestCase):
 
             ok = mp_review.audit_reviewed_batch(tmp, chunk_num=1)
             self.assertEqual(ok["errors"], [])
-            self.assertEqual(ok["stats"]["hintsPopulated"], 3)
             self.assertEqual(ok["stats"]["audioKept"], 1)
 
             bad_out = [
@@ -109,7 +105,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "Test bad cases",
                     "suggestedQuestion": "In web security, what protocol encrypts HTTP? (Hint: Bravo)",
                     "suggestedAnswer": "Transport encryption.",
-                    "hint": "Uses encrypted transport channels.",  # leaks transport + stem encrypt
                 },
                 {
                     "id": 2,
@@ -117,7 +112,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "Missed music flag",
                     "suggestedQuestion": "Song?",
                     "suggestedAnswer": "Track.",
-                    "hint": "Opening guitar riff.",
                 },
                 {
                     "id": 3,
@@ -125,7 +119,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "Raw constant",
                     "suggestedQuestion": "What does AUDIOFOCUS_LOSS mean?",
                     "suggestedAnswer": "Permanent focus drop.",
-                    "hint": "Losing playback priority cleanly.",
                 },
             ]
             with open(os.path.join(tmp, "reviewed_chunk_001.json"), "w") as f:
@@ -133,7 +126,6 @@ class MpReviewPipelineTest(unittest.TestCase):
 
             bad = mp_review.audit_reviewed_batch(tmp, chunk_num=1)
             errs = "\n".join(bad["errors"])
-            self.assertIn("hint leaks answer", errs)
             self.assertIn("NATO cue", errs)
             self.assertIn("music clip missing useTtsForQuestion=false", errs)
             self.assertIn("ALL_CAPS_UNDERSCORE", errs)
@@ -163,7 +155,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "Cleaned title.",
                     "suggestedQuestion": "Identify this song clip.",
                     "suggestedAnswer": "Song by Band.",
-                    "hint": "Classic 1960s soul call-and-response anthem.",
                 }
             ]
             with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
@@ -347,7 +338,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "",
                     "suggestedQuestion": "What is MRSA?",
                     "suggestedAnswer": "A drug-resistant staph bacterium.",
-                    "hint": "Common hospital-acquired beta-lactam superbug.",
                     "suggestRetire": True,
                     "proposedSplits": [{"question": "Q2", "answer": "A2"}],
                 }
@@ -367,7 +357,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "",
                     "suggestedQuestion": "What is MRSA?",
                     "suggestedAnswer": "A drug-resistant staph bacterium.",
-                    "hint": "Common hospital-acquired beta-lactam superbug.",
                     "flagLeech": True,
                     "leechReason": "6 lapses — consider reviewing yourself.",
                 }
@@ -575,7 +564,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "",
                     "suggestedQuestion": "How do you say good morning in Spanish?",
                     "suggestedAnswer": "Buenos días.",
-                    "hint": "Two-word daytime greeting.",
                     "answerLocale": "en, es",
                 }
             ]
@@ -592,7 +580,6 @@ class MpReviewPipelineTest(unittest.TestCase):
                     "dubiousReason": "",
                     "suggestedQuestion": "How do you say good morning in Spanish?",
                     "suggestedAnswer": "Buenos días.",
-                    "hint": "Two-word daytime greeting.",
                     "questionLocale": "",
                     "answerLocale": "es_mx",
                 }
@@ -632,6 +619,83 @@ class MpReviewPipelineTest(unittest.TestCase):
             finally:
                 mp_review.REVIEWS_DIR = old_reviews
                 mp_review.REVIEWED_IDS_FILE = old_reviewed_file
+
+    def test_queue_export_includes_approved_note_with_fresh_rerecording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "memory_droid.db")
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE decks (_id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("INSERT INTO decks VALUES (1, 'Main Active')")
+            conn.execute(
+                """
+                CREATE TABLE notes (
+                    _id INTEGER PRIMARY KEY, category INTEGER, grade INTEGER,
+                    lapses INTEGER, last_rep INTEGER, next_rep INTEGER, priority INTEGER,
+                    question TEXT, answer TEXT,
+                    question_transcript TEXT, answer_transcript TEXT,
+                    question_transcript_model TEXT, answer_transcript_model TEXT,
+                    ai_reviewed_at INTEGER, ai_suggestion_status INTEGER,
+                    use_tts_for_question INTEGER, use_tts_for_answer INTEGER,
+                    question_audio_updated_at INTEGER, answer_audio_updated_at INTEGER
+                )
+                """
+            )
+            # Note 901: approved, but Question audio was re-recorded after ai_reviewed_at -> MUST export.
+            conn.execute(
+                """
+                INSERT INTO notes VALUES (
+                    901, 1, 1, 0, 100, 100, 100, 'new_q.m4a', 'old_a.m4a',
+                    NULL, 'Answer text.', NULL, 'mlx-whisper-large-v3-turbo-mac',
+                    1000, 2, 0, 1, 2000, 500
+                )
+                """
+            )
+            # Note 902: approved, no newer audio update -> MUST skip.
+            conn.execute(
+                """
+                INSERT INTO notes VALUES (
+                    902, 1, 1, 0, 100, 100, 100, 'q2.m4a', 'a2.m4a',
+                    'Q2 text.', 'A2 text.', 'mlx-whisper-large-v3-turbo-mac', 'mlx-whisper-large-v3-turbo-mac',
+                    1000, 2, 1, 1, 500, 500
+                )
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            old_db = mp_review.LOCAL_DB
+            old_reviews = mp_review.REVIEWS_DIR
+            old_reviewed = mp_review.REVIEWED_IDS_FILE
+            try:
+                mp_review.LOCAL_DB = db_path
+                mp_review.REVIEWS_DIR = tmp
+                mp_review.REVIEWED_IDS_FILE = os.path.join(tmp, "reviewed_ids.json")
+                with open(mp_review.REVIEWED_IDS_FILE, "w") as f:
+                    json.dump({"901": {}, "902": {}}, f)
+                ns = type(
+                    "Args",
+                    (),
+                    {
+                        "order": "queue",
+                        "deck": None,
+                        "limit": 10,
+                        "chunk_size": 10,
+                        "min_id": None,
+                        "max_id": None,
+                        "include_reviewed": False,
+                        "allow_untranscribed": True,
+                        "transcripts_json": None,
+                        "batch_id": "rerec_export",
+                    },
+                )()
+                mp_review.cmd_export(ns)
+                with open(os.path.join(tmp, "rerec_export", "chunk_001.json"), "r") as f:
+                    exported = json.load(f)
+                self.assertEqual([n["id"] for n in exported], [901])
+            finally:
+                mp_review.LOCAL_DB = old_db
+                mp_review.REVIEWS_DIR = old_reviews
+                mp_review.REVIEWED_IDS_FILE = old_reviewed
 
 
 if __name__ == "__main__":

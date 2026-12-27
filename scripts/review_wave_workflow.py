@@ -1,7 +1,7 @@
 """
 Antigravity run_workflow script: parallel single-pass flashcard transcription cleanup,
-fact-checking, audio verification, light disambiguation, TTS normalization, informational
-leech flagging, and subtle on-demand hint authoring for one 100-note wave (up to 4 x 25-note chunks).
+fact-checking, audio verification, light disambiguation, TTS normalization, and informational
+leech flagging for one 100-note wave (up to 4 x 25-note chunks).
 
 Expected Args:
   - batch_id: str (e.g. "nightly_20261128")
@@ -28,7 +28,6 @@ SUMMARY_SCHEMA = {
         "chunk": {"type": "integer"},
         "reviewed": {"type": "integer"},
         "factChecks": {"type": "integer"},
-        "hintsPopulated": {"type": "integer"},
         "leechesFlagged": {"type": "integer"},
         "audioKeptIds": {"type": "array", "items": {"type": "integer"}},
         "highlights": {"type": "array", "items": {"type": "string"}},
@@ -37,7 +36,6 @@ SUMMARY_SCHEMA = {
         "chunk",
         "reviewed",
         "factChecks",
-        "hintsPopulated",
         "leechesFlagged",
         "audioKeptIds",
         "highlights",
@@ -52,7 +50,7 @@ def build_prompt(chunk_num: int) -> str:
     rules_path = f"{repo_dir}/docs/note_rules.md"
     personal_rules_path = f"{data_dir}/personal_note_rules.md"
 
-    return f"""Review, fact-check, lightly clarify, TTS-polish, and author subtle on-demand hints for EVERY flashcard in `{in_path}`, writing the validated JSON array to `{out_path}`.
+    return f"""Review, fact-check, lightly clarify, and TTS-polish EVERY flashcard in `{in_path}`, writing the validated JSON array to `{out_path}`.
 
 MANDATORY SETUP & PRIVACY:
 1. Read `{rules_path}` and (if present) `{personal_rules_path}` first.
@@ -63,14 +61,14 @@ MANDATORY SETUP & PRIVACY:
 OWNERSHIP BOUNDARY (CRITICAL):
 - The **user** owns adding/splitting new notes and retiring/removing notes.
 - NEVER emit `"proposedSplits"`, NEVER emit `"suggestRetire": true`, and NEVER drop items from multi-item answers.
-- Focus on: (1) high-quality clean verbatim transcripts, (2) rigorous fact-checking, (3) slight clarifications/disambiguations where genuinely needed, (4) TTS pronunciation hygiene, (5) subtle on-demand hints, and (6) optional informational `"flagLeech": true` on high-lapse non-personal cards (`lapses >= 4`).
+- Focus on: (1) high-quality clean verbatim transcripts, (2) rigorous fact-checking, (3) slight clarifications/disambiguations where genuinely needed, (4) TTS pronunciation hygiene, and (5) optional informational `"flagLeech": true` on high-lapse non-personal cards (`lapses >= 4`).
 
-SINGLE-PASS REVIEW, FACT-CHECK, TTS POLISH & SUBTLE HINT RULES:
+SINGLE-PASS REVIEW, FACT-CHECK & TTS POLISH RULES:
 - **Fact-check rigorously with `search_web`:** Verify every uncertain claim (history, trivia, science, medicine, geography, aviation, movies/TV, brands, laws, spelling of proper names, software APIs). Verify cause-and-effect direction so "X causes risk Y" is never inverted into "risk Y requires X". If the original card has a factual error, myth, or wrong attribution, set `"isDubious": true`, start `"dubiousReason"` with `"Fact-check: ..."`, and put the accurate correction in `suggestedQuestion` / `suggestedAnswer`. Do NOT fabricate or overwrite private personal facts (friends/family/personal doctors/internal tools) — only fix obvious Whisper mishearings verified by audio or sibling notes.
 - **Decode Whisper mishearings & inspect audio when garbled:** Check `sessionContext` first. If a clip's transcript looks garbled, clipped, has an unfamiliar proper name, or has `questionMusicConfidence == "medium"`, batch-convert just those suspect note IDs to WAV via `python3 {mp_review_py} to-wav --ids <id1,id2,...>` (writes 16kHz `.wav` files under `{data_dir}/tmp_wav/`) and listen to those `.wav` files via `read_file` (do NOT call `read_file` directly on `.m4a` — convert to `.wav` via `to-wav` first). If you need extra DB neighbors, run `python3 {mp_review_py} neighbors --id <note_id> --window 5`.
 - **Music / sound clips, pronunciation contrasts & unrecoverable audio (Apple SoundAnalysis pre-screened!):**
   - Each input note is pre-screened locally by Apple `SoundAnalysis` (`questionMusicConfidence` / `answerMusicConfidence`: `"high"` or `"medium"`).
-  - **Only keep original audio for music when the music itself is the focus of the card** — typically cards identifying a song title, artist, band, or composer, or featuring a hummed/sung melody or musical riff. For those, set `"useTtsForQuestion": false` (and/or `"useTtsForAnswer": false` if the answer itself is sung/musical), clean the Answer text (e.g. `"Song Title by Artist."`), and author a subtle `"hint"`.
+  - **Only keep original audio for music when the music itself is the focus of the card** — typically cards identifying a song title, artist, band, or composer, or featuring a hummed/sung melody or musical riff. For those, set `"useTtsForQuestion": false` (and/or `"useTtsForAnswer": false` if the answer itself is sung/musical) and clean the Answer text (e.g. `"Song Title by Artist."`).
   - **Do NOT keep original audio for incidental background music** (e.g., spoken notes recorded at the gym/treadmill or with radio/TV playing in the background on a non-music topic). If `SoundAnalysis` flags `"high"` or `"medium"` music on a non-music topic (no song/artist/melody focus), verify via WAV if unsure, keep clean TTS enabled, and set `"notMusicConfirmed": true` so `audit` and `merge` know the music was incidental background audio.
   - **Foreign-language pronunciation, per-part TTS locales & other/native voices (CRITICAL):** Each note part (Question or Answer) supports **at most one** BCP-47 locale tag (`"questionLocale"` / `"answerLocale"`, e.g. `"es"`, `"ja"`, `"fr"`, `"de"`, or omitted/`""` for English — **never mix two languages in one locale tag**). The Android app keeps English warm, lazily keeps a sticky Spanish (`es`) backup TTS engine, and lazily loads/releases a 3rd locale engine on demand.
     - When an **entire** Question or Answer side is in a single non-English language (e.g. a Spanish vocabulary phrase like `"Buenos días."`, or a Japanese phrase like `"Arigatou."`) and does **not** rely on preserving a specific native/other speaker's recording, tag that side with `"questionLocale": "es"` / `"answerLocale": "es"` (or `"ja"`, `"fr"`, `"de"`, etc.) and **keep TTS enabled** on that side so native Google TTS pronounces it cleanly!
@@ -85,11 +83,6 @@ SINGLE-PASS REVIEW, FACT-CHECK, TTS POLISH & SUBTLE HINT RULES:
   - **NATO phonetic hints & exact scope:** Format cleanly as `(Hint: ...)` at the end of `suggestedQuestion`. Verify exact first-letter correspondence with `suggestedAnswer`, and strictly preserve hint scope (`"Tango phrase"` -> `(Hint: Tango phrase)`, never add extra initials/blanks or shrink to `(Hint: Tango)`). When a single-letter NATO cue collides with an obvious synonym or sibling concept in the same domain, explicitly exclude the colliding word (`"besides X"` / `"not X"`) in the question. Do not add unsolicited letter cues.
 - **Optional Informational Leech Flagging:**
   - For chronic high-lapse non-personal cards (`lapses >= 4`), after checking for ASR errors or missing disambiguating context, you may set `"flagLeech": true` and `"leechReason": "..."` purely for the user's awareness (no retiring/moving; NEVER flag personal/family cards).
-- **Subtle On-Demand `"hint"` Field (for the Practice UI `Hint` button):**
-  - Hidden by default; revealed & spoken as `"Hint: <hint>"` ONLY when the learner taps Hint.
-  - **Subtle, NEVER a spoiler:** 4–12 natural spoken words that jog tip-of-the-tongue memory WITHOUT containing any non-stopword or stem from `suggestedAnswer`.
-  - **Complement — never repeat — in-question NATO cues:** If `suggestedQuestion` already has `(Hint: ...)`, provide a semantic, associative, contextual, or etymological nudge instead of repeating letters.
-  - Set `"hint": ""` ONLY for private numeric IDs or strict 50/50 binary choices where no non-spoiler conceptual clue makes sense.
 
 OUTPUT SCHEMA (`{out_path}`):
 Valid JSON array with EVERY note ID from `{in_path}` in exact order (no skips/duplicates). Required keys per object:
@@ -98,7 +91,6 @@ Valid JSON array with EVERY note ID from `{in_path}` in exact order (no skips/du
 - `"dubiousReason"` (string; `""` if `isDubious` is `false`)
 - `"suggestedQuestion"` (string)
 - `"suggestedAnswer"` (string)
-- `"hint"` (string — subtle on-demand hint, or `""` if intentionally blank)
 - Optional: `"useTtsForQuestion": false`, `"useTtsForAnswer": false`, `"questionLocale": "es"`, `"answerLocale": "es"` (single BCP-47 tag per non-English note part; omit or `""` for English/mixed), `"notMusicConfirmed": true`, `"flagLeech": true`, `"leechReason": "..."`
 
 MANDATORY VALIDATION BEFORE FINISH:
@@ -113,7 +105,7 @@ results = await parallel(
     lambda n: agent(
         build_prompt(n),
         schema=SUMMARY_SCHEMA,
-        role=f"Chunk {n:03d} Review+Hints",
+        role=f"Chunk {n:03d} Review",
         type_name="self",
         model="inherit",
     ),
@@ -122,7 +114,7 @@ results = await parallel(
 for r in results:
     log(
         f"Chunk {r['chunk']:03d}: reviewed={r['reviewed']}, factChecks={r['factChecks']}, "
-        f"hints={r['hintsPopulated']}, leechesFlagged={r['leechesFlagged']}, "
+        f"leechesFlagged={r['leechesFlagged']}, "
         f"audioKept={r['audioKeptIds']}"
     )
 

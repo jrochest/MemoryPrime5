@@ -81,9 +81,6 @@ object GeminiConfigStore {
    - Per-part TTS locales (`questionLocale` / `answerLocale`): each note part may have at most one BCP-47 locale tag (e.g., "es", "ja", "fr", "de"; "" for English — never mix two languages on one side). When an entire Question or Answer side is in one non-English language and does not rely on preserving a specific other/native speaker recording, set its single locale tag so native Google TTS reads it cleanly.
    - Preserve original audio instead of TTS on any side where the recording itself is essential: song/artist/melody recognition clips, sung/hummed tunes, sound effects, pronunciation contrasts, specific other/native speaker recordings worth preserving, or mixed-language clips where an English sentence embeds a foreign pronunciation (keep clean TTS on plain English sides). Ignore incidental background music (e.g., gym, treadmill, or radio audio behind a spoken non-music question) and use clean TTS.
    - If the clean transcript is already accurate and clear, set isDubious = false and match suggestedQuestion/suggestedAnswer to the clean transcripts.
-
-6. On-Demand Subtle Hints (separate `hint` field):
-   - Populate a short, subtle retrieval hint (4-12 spoken words) in the separate `hint` field by default so it jogs tip-of-the-tongue memory when tapped WITHOUT containing any non-stopword or stem from suggestedAnswer, and complementing (never repeating) any in-question NATO cue. Leave blank only for strict 50/50 binary prompts or private numeric IDs.
 """.trimIndent()
 
     @Volatile
