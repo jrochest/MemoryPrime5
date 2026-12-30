@@ -14,6 +14,11 @@ Use this skill for both:
 - All exported chunks, `reviewed_chunk_*.json` files, transcripts, backups, `push_payload.json`, and `cumulative_report.md` must remain strictly under `~/MemoryPrimePrivate/` (or `$MP_DATA_DIR`).
 - When updating `docs/note_rules.md`, `GeminiConfigStore.kt`, or this skill based on user feedback, **always reword examples generically**.
 
+## Authoritative Phone Guard
+- Only ONE phone is the source of truth for private note data, configured privately in `~/MemoryPrimePrivate/authoritative_device.json` (never commit the serial to Git).
+- `sync-backup`, `pull`, and `mp_review.py pull-feedback` refuse to pull from any other device (exit `3` / `NON_AUTHORITATIVE_DEVICE`), and auto-resolved commands (no `--adb-serial`, including `--physical-only` pushes) silently ignore test phones and report `DEVICE_NOT_CONNECTED` instead.
+- Test phones may only receive explicit `push --adb-serial <test-serial>` payloads; they are never pulled from.
+
 ## Mode A: Nightly Unattended Sync & Auto-Apply
 
 1. **Incremental Sync & Local Backup (Physical Phone Only)**

@@ -110,10 +110,57 @@ def list_adb_devices(physical_only: bool = False) -> list[tuple[str, str]]:
     return devices
 
 
-def resolve_device_serial(adb_serial: str | None, physical_only: bool = False) -> str | None:
+AUTHORITATIVE_DEVICE_PATH = os.path.join(PRIVATE_DATA_DIR, "authoritative_device.json")
+
+
+class NonAuthoritativeDeviceError(RuntimeError):
+    """Raised when a pull into private data is attempted from a non-authoritative phone."""
+
+
+def load_authoritative_serial() -> str | None:
+    """
+    Returns the single phone serial allowed to be the source of truth for private note data,
+    from $MP_AUTHORITATIVE_SERIAL or ~/MemoryPrimePrivate/authoritative_device.json (kept out of Git).
+    Returns None when unconfigured (legacy single-device behavior).
+    """
+    env = os.environ.get("MP_AUTHORITATIVE_SERIAL", "").strip()
+    if env:
+        return env
+    try:
+        with open(AUTHORITATIVE_DEVICE_PATH, "r", encoding="utf-8") as f:
+            return (json.load(f).get("serial") or "").strip() or None
+    except FileNotFoundError:
+        return None
+
+
+def resolve_device_serial(
+    adb_serial: str | None,
+    physical_only: bool = False,
+    require_authoritative: bool = False,
+) -> str | None:
+    """
+    Resolves which ADB device to talk to.
+    - Auto-resolve (no adb_serial) with an authoritative serial configured: returns it only if it
+      is connected, ignoring every other device (test phones are never auto-selected).
+    - Explicit adb_serial: returns it only if connected. With require_authoritative=True (any pull
+      into private data), a non-authoritative serial raises NonAuthoritativeDeviceError.
+    Returns None when the target device is not connected.
+    """
+    authoritative = load_authoritative_serial()
+    devices = list_adb_devices(physical_only=physical_only and not adb_serial)
+    connected = [s for s, _ in devices]
+
     if adb_serial:
-        return adb_serial
-    devices = list_adb_devices(physical_only=physical_only)
+        if require_authoritative and authoritative and adb_serial != authoritative:
+            raise NonAuthoritativeDeviceError(
+                f"NON_AUTHORITATIVE_DEVICE: refusing to pull private note data from {adb_serial}; "
+                f"only the authoritative phone configured in {AUTHORITATIVE_DEVICE_PATH} may be a source."
+            )
+        return adb_serial if adb_serial in connected else None
+
+    if authoritative:
+        return authoritative if authoritative in connected else None
+
     if not devices:
         return None
     if len(devices) > 1:
@@ -276,9 +323,14 @@ def sync_backup_from_device(
     4. Pulls ONLY .m4a files referenced in the DB that are missing locally.
     Returns 0 on success, 2 if no physical device is connected.
     """
-    serial = resolve_device_serial(adb_serial, physical_only=(adb_serial is None))
+    try:
+        serial = resolve_device_serial(adb_serial, physical_only=True, require_authoritative=True)
+    except NonAuthoritativeDeviceError as e:
+        print(str(e))
+        return 3
     if not serial:
-        print("DEVICE_NOT_CONNECTED: No physical Android device found over ADB.")
+        target = adb_serial or load_authoritative_serial() or "a physical Android device"
+        print(f"DEVICE_NOT_CONNECTED: {target} is not connected over ADB.")
         return 2
 
     os.makedirs(os.path.dirname(LOCAL_DB), exist_ok=True)
@@ -431,9 +483,13 @@ def sync_backup_from_device(
 
 
 def pull_data_from_device(adb_serial: str | None = None):
-    print(f"Pulling DB and audio files from device into {LOCAL_DIR}...")
+    serial = resolve_device_serial(adb_serial, physical_only=True, require_authoritative=True)
+    if not serial:
+        target = adb_serial or load_authoritative_serial() or "a physical Android device"
+        raise RuntimeError(f"DEVICE_NOT_CONNECTED: {target} is not connected over ADB.")
+    print(f"Pulling DB and audio files from {serial} into {LOCAL_DIR}...")
     os.makedirs(LOCAL_DIR, exist_ok=True)
-    adb = adb_prefix(adb_serial)
+    adb = adb_prefix(serial)
     pull_cmd = (
         f"cd {shlex.quote(LOCAL_DIR)} && "
         f"{adb} shell run-as {APP_PACKAGE} tar cf - files/com.md.MemoryPrime | tar xf -"
@@ -969,8 +1025,9 @@ def push_and_trigger(
         raise FileNotFoundError(f"Transcript JSON not found: {source_json}")
 
     resolved_serial = resolve_device_serial(adb_serial, physical_only=physical_only)
-    if physical_only and not resolved_serial:
-        raise RuntimeError("No physical Android device connected over ADB.")
+    if not resolved_serial:
+        target = adb_serial or load_authoritative_serial() or "an Android device"
+        raise RuntimeError(f"DEVICE_NOT_CONNECTED: {target} is not connected over ADB.")
     adb = adb_prefix(resolved_serial)
     print(f"Pushing {source_json} directly to app's secure internal storage...")
     tmp_path = f"/data/local/tmp/{OUTPUT_JSON_NAME}"

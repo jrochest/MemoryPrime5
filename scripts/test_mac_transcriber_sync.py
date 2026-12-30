@@ -144,3 +144,48 @@ class ImportLogClassificationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuthoritativeDeviceGuardTest(unittest.TestCase):
+    AUTH = "AUTH_PHONE_SERIAL"
+    TEST = "TEST_PHONE_SERIAL"
+
+    def setUp(self):
+        self._orig_list = mac_transcriber.list_adb_devices
+        self._orig_env = os.environ.get("MP_AUTHORITATIVE_SERIAL")
+        os.environ["MP_AUTHORITATIVE_SERIAL"] = self.AUTH
+
+    def tearDown(self):
+        mac_transcriber.list_adb_devices = self._orig_list
+        if self._orig_env is None:
+            os.environ.pop("MP_AUTHORITATIVE_SERIAL", None)
+        else:
+            os.environ["MP_AUTHORITATIVE_SERIAL"] = self._orig_env
+
+    def _connected(self, *serials):
+        mac_transcriber.list_adb_devices = lambda physical_only=False: [(s, f"{s} device") for s in serials]
+
+    def test_auto_resolve_ignores_test_phone_when_authoritative_absent(self):
+        self._connected(self.TEST)
+        self.assertIsNone(mac_transcriber.resolve_device_serial(None, physical_only=True))
+
+    def test_auto_resolve_picks_authoritative_even_with_test_phone_connected(self):
+        self._connected(self.TEST, self.AUTH)
+        self.assertEqual(mac_transcriber.resolve_device_serial(None, physical_only=True), self.AUTH)
+
+    def test_pull_from_explicit_test_phone_is_refused(self):
+        self._connected(self.TEST)
+        with self.assertRaises(mac_transcriber.NonAuthoritativeDeviceError):
+            mac_transcriber.resolve_device_serial(self.TEST, physical_only=True, require_authoritative=True)
+
+    def test_explicit_push_to_test_phone_still_allowed(self):
+        self._connected(self.TEST)
+        self.assertEqual(mac_transcriber.resolve_device_serial(self.TEST), self.TEST)
+
+    def test_sync_backup_from_test_phone_returns_3_without_touching_local_db(self):
+        self._connected(self.TEST)
+        self.assertEqual(mac_transcriber.sync_backup_from_device(adb_serial=self.TEST), 3)
+
+    def test_sync_backup_with_only_test_phone_reports_not_connected(self):
+        self._connected(self.TEST)
+        self.assertEqual(mac_transcriber.sync_backup_from_device(adb_serial=None), 2)

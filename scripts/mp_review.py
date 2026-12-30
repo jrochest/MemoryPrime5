@@ -820,18 +820,47 @@ def list_adb_devices(physical_only: bool = False) -> list[tuple[str, str]]:
     return devices
 
 
+AUTHORITATIVE_DEVICE_PATH = os.path.join(PRIVATE_DATA_DIR, "authoritative_device.json")
+
+
+def load_authoritative_serial() -> str | None:
+    """Single phone allowed as the source of private note data ($MP_AUTHORITATIVE_SERIAL or private JSON)."""
+    env = os.environ.get("MP_AUTHORITATIVE_SERIAL", "").strip()
+    if env:
+        return env
+    try:
+        with open(AUTHORITATIVE_DEVICE_PATH, "r", encoding="utf-8") as f:
+            return (json.load(f).get("serial") or "").strip() or None
+    except FileNotFoundError:
+        return None
+
+
 def pull_db_only(adb_serial: str | None, dest_path: str, physical_only: bool = False) -> str:
+    authoritative = load_authoritative_serial()
     serial = adb_serial
+    if serial and authoritative and serial != authoritative:
+        raise RuntimeError(
+            f"NON_AUTHORITATIVE_DEVICE: refusing to pull private note data from {serial}; "
+            f"only the authoritative phone configured in {AUTHORITATIVE_DEVICE_PATH} may be a source."
+        )
     if not serial:
         devices = list_adb_devices(physical_only=physical_only)
-        if not devices:
-            raise RuntimeError("No connected ADB devices found. Connect your phone or pass --db <path>.")
-        if len(devices) > 1:
-            listing = "\n  ".join(desc for _, desc in devices)
-            raise RuntimeError(
-                f"Multiple ADB devices connected; pass --adb-serial <serial>:\n  {listing}"
-            )
-        serial = devices[0][0]
+        if authoritative:
+            if authoritative not in {s for s, _ in devices}:
+                raise RuntimeError(
+                    f"DEVICE_NOT_CONNECTED: authoritative phone {authoritative} is not connected "
+                    f"(other devices are ignored). Connect it or pass --db <path>."
+                )
+            serial = authoritative
+        else:
+            if not devices:
+                raise RuntimeError("No connected ADB devices found. Connect your phone or pass --db <path>.")
+            if len(devices) > 1:
+                listing = "\n  ".join(desc for _, desc in devices)
+                raise RuntimeError(
+                    f"Multiple ADB devices connected; pass --adb-serial <serial>:\n  {listing}"
+                )
+            serial = devices[0][0]
 
     os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
     tmp_path = dest_path + ".tmp"
