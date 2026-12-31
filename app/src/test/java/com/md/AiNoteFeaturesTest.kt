@@ -84,6 +84,8 @@ class AiNoteFeaturesTest {
             aiReviewedAt = 1_000L
             questionLocale = "fr"
             answerLocale = "es"
+            questionTtsText = "Spoken Q"
+            answerTtsText = "Spoken A"
             questionAudioUpdatedAt = 500L
             answerAudioUpdatedAt = 600L
         }
@@ -99,6 +101,7 @@ class AiNoteFeaturesTest {
         assertEquals(null, noteQ.questionTranscript)
         assertEquals(null, noteQ.aiSuggestedQuestion)
         assertEquals("", noteQ.questionLocale)
+        assertEquals("", noteQ.questionTtsText)
 
         assertEquals("456.m4a", noteQ.answer)
         assertEquals(600L, noteQ.answerAudioUpdatedAt)
@@ -106,7 +109,9 @@ class AiNoteFeaturesTest {
         assertEquals("Original answer transcript", noteQ.answerTranscript)
         assertEquals("Improved answer", noteQ.aiSuggestedAnswer)
         assertEquals("es", noteQ.answerLocale)
+        assertEquals("Spoken A", noteQ.answerTtsText)
         assertEquals("Improved answer", noteQ.effectiveAnswerText)
+        assertEquals("Spoken A", noteQ.effectiveAnswerTtsText)
         assertEquals(AbstractNote.AI_STATUS_APPROVED, noteQ.aiSuggestionStatus)
         assertEquals(0L, noteQ.aiReviewedAt)
 
@@ -118,6 +123,8 @@ class AiNoteFeaturesTest {
             aiReviewedAt = 1_000L
             questionLocale = "fr"
             answerLocale = "es"
+            questionTtsText = "Spoken Q"
+            answerTtsText = "Spoken A"
         }
         CurrentNotePartManager.applyReRecordedAudio(
             note = noteA,
@@ -131,11 +138,14 @@ class AiNoteFeaturesTest {
         assertEquals(null, noteA.answerTranscript)
         assertEquals(null, noteA.aiSuggestedAnswer)
         assertEquals("", noteA.answerLocale)
+        assertEquals("", noteA.answerTtsText)
 
         assertEquals("123.m4a", noteA.question)
         assertTrue(noteA.isUseTtsForQuestion)
         assertEquals("Improved question", noteA.effectiveQuestionText)
         assertEquals("fr", noteA.questionLocale)
+        assertEquals("Spoken Q", noteA.questionTtsText)
+        assertEquals("Spoken Q", noteA.effectiveQuestionTtsText)
         assertEquals(AbstractNote.AI_STATUS_APPROVED, noteA.aiSuggestionStatus)
         assertEquals(0L, noteA.aiReviewedAt)
 
@@ -175,24 +185,30 @@ class AiNoteFeaturesTest {
             existingSuggestedAnswer = "Approved answer text",
             existingQuestionLocale = "",
             existingAnswerLocale = "es",
+            existingQuestionTtsText = "",
+            existingAnswerTtsText = "string pipe number.",
         )
         val eval = GeminiNoteWorker.GeminiNoteEvaluation(
             questionTranscript = "Updated question?",
             answerTranscript = "Re-transcribed answer",
             isDubious = false,
             dubiousReason = "",
-            suggestedQuestion = "Updated question?",
+            suggestedQuestion = "Updated { a: b } question?",
             suggestedAnswer = "Changed answer text",
             questionLocale = "",
             answerLocale = "",
+            questionTtsText = "Updated curly a colon b close curly question?",
+            answerTtsText = "Should be ignored",
         )
 
         val resolved = GeminiNoteWorker.resolvePostEvalFields(candidate, eval)
         assertTrue(resolved.applyAiFields)
         assertTrue(resolved.updateQuestionFields)
         assertFalse(resolved.updateAnswerFields)
-        assertEquals("Updated question?", resolved.stagedQuestion)
+        assertEquals("Updated { a: b } question?", resolved.stagedQuestion)
+        assertEquals("Updated curly a colon b close curly question?", resolved.questionTtsText)
         assertEquals("Approved answer text", resolved.stagedAnswer)
+        assertEquals("string pipe number.", resolved.answerTtsText)
         assertTrue(resolved.useTtsForAnswer)
         assertEquals("es", resolved.answerLocale)
         assertEquals(AbstractNote.AI_STATUS_APPROVED, resolved.newStatus)
@@ -241,6 +257,8 @@ class AiNoteFeaturesTest {
             aiFeedbackAudioTranscript = "Add a hint for the second word"
             questionLocale = "es"
             answerLocale = "ja"
+            questionTtsText = "Spoken Q text"
+            answerTtsText = "Spoken A text"
         }
 
         val cloned = note.clone()
@@ -269,6 +287,8 @@ class AiNoteFeaturesTest {
         assertEquals("Add a hint for the second word", cloned.aiFeedbackAudioTranscript)
         assertEquals("es", cloned.questionLocale)
         assertEquals("ja", cloned.answerLocale)
+        assertEquals("Spoken Q text", cloned.questionTtsText)
+        assertEquals("Spoken A text", cloned.answerTtsText)
     }
 
     @Test
@@ -334,6 +354,42 @@ class AiNoteFeaturesTest {
         assertEquals(1, ExternalClickCounter.previousCommand(2))
         assertEquals(8, ExternalClickCounter.previousCommand(1))
         assertEquals(8, ExternalClickCounter.previousCommand(0))
+    }
+
+    @Test
+    fun questionModeClickMenu_exposesProceedHintAndHidesGradingOptions() {
+        assertEquals(6, ExternalClickCounter.QUESTION_MAX_COMMAND_COUNT)
+        assertEquals(6, ExternalClickCounter.maxCommandCount(isAnswerMode = false))
+        assertEquals(8, ExternalClickCounter.maxCommandCount(isAnswerMode = true))
+
+        assertEquals("proceed", ExternalClickCounter.commandAnnouncement(1, isAnswerMode = false))
+        assertEquals("hint", ExternalClickCounter.commandAnnouncement(2, isAnswerMode = false))
+        assertEquals("back", ExternalClickCounter.commandAnnouncement(3, isAnswerMode = false))
+        assertEquals("postpone", ExternalClickCounter.commandAnnouncement(4, isAnswerMode = false))
+        assertEquals("mark", ExternalClickCounter.commandAnnouncement(5, isCurrentNoteMarked = false, isAnswerMode = false))
+        assertEquals("unmark", ExternalClickCounter.commandAnnouncement(5, isCurrentNoteMarked = true, isAnswerMode = false))
+        assertEquals("delete", ExternalClickCounter.commandAnnouncement(6, isAnswerMode = false))
+        assertEquals("unknown command", ExternalClickCounter.commandAnnouncement(7, isAnswerMode = false))
+        assertEquals("unknown command", ExternalClickCounter.commandAnnouncement(8, isAnswerMode = false))
+
+        assertEquals("Proceed", ExternalClickCounter.commandDisplayLabel(1, isAnswerMode = false))
+        assertEquals("Hint", ExternalClickCounter.commandDisplayLabel(2, isAnswerMode = false))
+        assertEquals("Back", ExternalClickCounter.commandDisplayLabel(3, isAnswerMode = false))
+        assertEquals("Postpone", ExternalClickCounter.commandDisplayLabel(4, isAnswerMode = false))
+        assertEquals("Mark", ExternalClickCounter.commandDisplayLabel(5, isCurrentNoteMarked = false, isAnswerMode = false))
+        assertEquals("Unmark", ExternalClickCounter.commandDisplayLabel(5, isCurrentNoteMarked = true, isAnswerMode = false))
+        assertEquals("Delete", ExternalClickCounter.commandDisplayLabel(6, isAnswerMode = false))
+        assertEquals(null, ExternalClickCounter.commandDisplayLabel(7, isAnswerMode = false))
+        assertEquals(null, ExternalClickCounter.commandDisplayLabel(8, isAnswerMode = false))
+
+        // Forward wraps 6 -> 1; backward wraps 1 -> 6 and 0 -> 6.
+        assertEquals(1, ExternalClickCounter.nextCommand(0, isAnswerMode = false))
+        assertEquals(2, ExternalClickCounter.nextCommand(1, isAnswerMode = false))
+        assertEquals(6, ExternalClickCounter.nextCommand(5, isAnswerMode = false))
+        assertEquals(1, ExternalClickCounter.nextCommand(6, isAnswerMode = false))
+        assertEquals(5, ExternalClickCounter.previousCommand(6, isAnswerMode = false))
+        assertEquals(6, ExternalClickCounter.previousCommand(1, isAnswerMode = false))
+        assertEquals(6, ExternalClickCounter.previousCommand(0, isAnswerMode = false))
     }
 
     @Test

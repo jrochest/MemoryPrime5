@@ -32,7 +32,7 @@ public class NotesProvider extends ContentProvider {
 
 	private static final String TAG = "DbInteraction";
 
-	private static final int DATABASE_VERSION = 35;
+	private static final int DATABASE_VERSION = 36;
 	public static final String NOTES_TABLE_NAME = "notes";
 	public static final String DECKS_TABLE_NAME = "decks";
 	public static final String REPS_TABLE_NAME = "reps";
@@ -112,7 +112,9 @@ public class NotesProvider extends ContentProvider {
 						+ AbstractNote.AI_FEEDBACK_AUDIO + " TEXT, "
 						+ AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT + " TEXT, "
 						+ AbstractNote.QUESTION_LOCALE + " TEXT, "
-						+ AbstractNote.ANSWER_LOCALE + " TEXT "
+						+ AbstractNote.ANSWER_LOCALE + " TEXT, "
+						+ AbstractNote.QUESTION_TTS_TEXT + " TEXT, "
+						+ AbstractNote.ANSWER_TTS_TEXT + " TEXT "
 						+ ");");
 			} catch (Exception e) {
 				String message = e.getMessage();
@@ -354,6 +356,21 @@ public class NotesProvider extends ContentProvider {
 				String[] alterStatements = new String[] {
 					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.QUESTION_LOCALE + " TEXT",
 					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.ANSWER_LOCALE + " TEXT"
+				};
+				for (String sql : alterStatements) {
+					try {
+						db.execSQL(sql);
+					} catch (Exception e) {
+						System.out.println(e.getMessage());
+					}
+				}
+			}
+
+			if (oldVersion == 35) {
+				oldVersion++;
+				String[] alterStatements = new String[] {
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.QUESTION_TTS_TEXT + " TEXT",
+					"ALTER TABLE " + NOTES_TABLE_NAME + " ADD COLUMN " + AbstractNote.ANSWER_TTS_TEXT + " TEXT"
 				};
 				for (String sql : alterStatements) {
 					try {
@@ -634,6 +651,8 @@ public class NotesProvider extends ContentProvider {
 		sMDProjectionMap.put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT);
 		sMDProjectionMap.put(AbstractNote.QUESTION_LOCALE, AbstractNote.QUESTION_LOCALE);
 		sMDProjectionMap.put(AbstractNote.ANSWER_LOCALE, AbstractNote.ANSWER_LOCALE);
+		sMDProjectionMap.put(AbstractNote.QUESTION_TTS_TEXT, AbstractNote.QUESTION_TTS_TEXT);
+		sMDProjectionMap.put(AbstractNote.ANSWER_TTS_TEXT, AbstractNote.ANSWER_TTS_TEXT);
 
 		// Support for Live Folders.
 		sLiveFolderProjectionMap = new HashMap<>();

@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -53,8 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.md.AudioRecorder
@@ -67,6 +70,8 @@ import com.md.composeModes.WorkingMemoryScreen.LARGE_TAP_AREA_LABEL
 import com.md.composeStyles.ButtonStyles
 import com.md.modesetters.DeckLoadManager
 import com.md.modesetters.NoteLocale
+import com.md.modesetters.NoteSideText
+import com.md.modesetters.NoteTtsText
 import com.md.modesetters.ProgressiveAnswerHint
 import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
@@ -88,21 +93,29 @@ object WorkingMemoryScreen {
     const val MAX_TAP_GAP_DURATION_TO_DELETE_MILLIS = 300
     val LARGE_TAP_AREA_LABEL = """
 Tap Navigation Guide:
-• Immediate Double Tap = Good / proceed
-• Single tap slowly to move forward through options (voice will confirm)
-• Triple tap to move backward through options (wraps to Hard)
+• Immediate Double Tap = Proceed (Question) / Good (Answer)
+• Single tap slowly to step forward through options (voice confirms)
+• Triple tap to step backward through options
 • Double tap to execute selected option
 • Quadruple tap (4+) to cancel anytime
 
-Options (counted by slow taps):
-1: Good / proceed (normal recall)
-2: Bad (failed recall)
+Question Mode (1–6):
+1: Proceed (flip to Answer)
+2: Hint (speaks progressive NATO/letter hint)
 3: Back / Undo
-4: Postpone (until future session)
-5: Mark / Unmark (toggle review flag)
+4: Postpone
+5: Mark / Unmark
 6: Delete
-7: Easy (effortless recall)
-8: Hard (difficult recall)
+
+Answer Mode (1–8):
+1: Good (capped to Hard if light hint used)
+2: Bad (Again — re-queues ~10 cards ahead)
+3: Back / Undo
+4: Postpone
+5: Mark / Unmark
+6: Delete
+7: Easy (capped if hint used)
+8: Hard (capped to Again if >=50% hint revealed)
 """.trimMargin()
 }
 
@@ -121,6 +134,7 @@ class PracticeModeViewModel @Inject constructor() {
     val practiceStateFlow = MutableStateFlow(PracticeMode.Practicing)
     val hasPlayedCurrentNotePartOrIgnoredAProceed = MutableStateFlow(false)
     val hintRevealStateFlow = MutableStateFlow<HintRevealState?>(null)
+    val activeNoteHintUsedStepFlow = MutableStateFlow<HintRevealState?>(null)
 
     data class Metrics(
         val notesPracticed: Int,
@@ -240,8 +254,14 @@ class PracticeModeComposerManager @Inject constructor(
 
         val noteState = currentNotePartManager.noteStateFlow.collectAsState()
         val notePart = noteState.value?.notePart
+        val isAnswerMode = notePart?.partIsAnswer == true
         val hintRevealState = practiceModeViewModel.hintRevealStateFlow.collectAsState().value
+        val activeNoteHintUsed = practiceModeViewModel.activeNoteHintUsedStepFlow.collectAsState().value
         val coroutineScope = rememberCoroutineScope()
+
+        LaunchedEffect(noteState.value?.currentNote?.id, isAnswerMode) {
+            externalClickCounter.clearPendingCommand()
+        }
 
         // Holds active/recorded voice feedback clips while in PracticeMode.RecordingFeedback.
         var pendingFeedbackRecorder by remember { mutableStateOf<AudioRecorder?>(null) }
@@ -271,11 +291,12 @@ class PracticeModeComposerManager @Inject constructor(
         }
 
         // Choose button color based on click mode for visual feedback
-        val modeColor = when (pendingCommandCount) {
-            0, 1, 3, 7 -> ButtonStyles.MediumImportanceButtonColor()
-            2, 4, 8 -> ButtonStyles.SecondaryModeButtonColor()
-            5 -> ButtonStyles.ImportantButtonColor()
-            6 -> ButtonStyles.DangerButtonColor()
+        val modeColor = when {
+            !isAnswerMode && pendingCommandCount == 2 -> ButtonStyles.ImportantButtonColor()
+            pendingCommandCount in listOf(0, 1, 3, 7) -> ButtonStyles.MediumImportanceButtonColor()
+            pendingCommandCount in listOf(2, 4, 8) -> ButtonStyles.SecondaryModeButtonColor()
+            pendingCommandCount == 5 -> ButtonStyles.ImportantButtonColor()
+            pendingCommandCount == 6 -> ButtonStyles.DangerButtonColor()
             else -> ButtonStyles.MediumImportanceButtonColor()
         }
 
@@ -317,11 +338,15 @@ class PracticeModeComposerManager @Inject constructor(
                             style = MaterialTheme.typography.displayLarge
                         )
                     }
-                    val pendingCommandLabel = ExternalClickCounter.commandDisplayLabel(pendingCommandCount)
+                    val pendingCommandLabel = ExternalClickCounter.commandDisplayLabel(
+                        pendingCommandCount,
+                        isAnswerMode = false,
+                    )
                     if (pendingCommandLabel != null) {
                         PendingCommandBadge(
                             commandCount = pendingCommandCount,
                             label = pendingCommandLabel,
+                            isAnswerMode = false,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(12.dp)
@@ -358,7 +383,8 @@ class PracticeModeComposerManager @Inject constructor(
 
                                 val isAnswer = notePart.partIsAnswer
                                 val currentNote = noteState.value?.currentNote
-                                val transcription = if (isAnswer) currentNote?.effectiveAnswerText else currentNote?.effectiveQuestionText
+                                val sideText = NoteTtsText.forPart(currentNote, isAnswer)
+                                val answerHintSource = NoteTtsText.forAnswer(currentNote).textForProgressiveHint
 
                                 Text(
                                     text = if (isAnswer) "Answer" else "Question",
@@ -404,13 +430,12 @@ class PracticeModeComposerManager @Inject constructor(
 
                                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
 
-                                if (!transcription.isNullOrBlank()) {
-                                    Text(
-                                        text = transcription,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                        textAlign = TextAlign.Center
+                                if (sideText.primaryDisplayText.isNotEmpty()) {
+                                    DualNoteTextDisplay(
+                                        sideText = sideText,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
                                     )
                                 }
 
@@ -424,7 +449,7 @@ class PracticeModeComposerManager @Inject constructor(
                                 }
                                 val revealedHintText = if (currentHintStep > 0) {
                                     ProgressiveAnswerHint.hintForStep(
-                                        currentNote?.effectiveAnswerText,
+                                        answerHintSource,
                                         currentHintStep
                                     )
                                 } else {
@@ -444,6 +469,39 @@ class PracticeModeComposerManager @Inject constructor(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                             textAlign = TextAlign.Center
                                         )
+                                    }
+                                } else if (isAnswer &&
+                                    currentNote != null &&
+                                    activeNoteHintUsed?.noteId == currentNote.id &&
+                                    activeNoteHintUsed.step > 0
+                                ) {
+                                    val resolution = ProgressiveAnswerHint.resolveGradeForHint(
+                                        requestedGrade = 4,
+                                        answerText = answerHintSource,
+                                        hintStep = activeNoteHintUsed.step,
+                                    )
+                                    val capLabel = when (resolution.reason) {
+                                        ProgressiveAnswerHint.HintGradeCapReason.CAPPED_AGAIN_HEAVY_HINT ->
+                                            "💡 Heavy hint used · Graded Again"
+                                        ProgressiveAnswerHint.HintGradeCapReason.CAPPED_HARD_LIGHT_HINT ->
+                                            "💡 Hint used · Good/Easy capped to Hard"
+                                        ProgressiveAnswerHint.HintGradeCapReason.NONE -> null
+                                    }
+                                    if (capLabel != null) {
+                                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(12.dp))
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        ) {
+                                            Text(
+                                                text = capLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
                                     }
                                 }
 
@@ -496,12 +554,14 @@ class PracticeModeComposerManager @Inject constructor(
                         ) {
                             val pendingCommandLabel = ExternalClickCounter.commandDisplayLabel(
                                 pendingCommandCount,
-                                isCurrentNoteMarked = activeNote?.isMarkedForReview == true
+                                isCurrentNoteMarked = activeNote?.isMarkedForReview == true,
+                                isAnswerMode = isAnswerMode,
                             )
                             if (pendingCommandLabel != null) {
                                 PendingCommandBadge(
                                     commandCount = pendingCommandCount,
                                     label = pendingCommandLabel,
+                                    isAnswerMode = isAnswerMode,
                                 )
                             }
                             IconButton(
@@ -571,22 +631,40 @@ class PracticeModeComposerManager @Inject constructor(
                                 textAlign = TextAlign.Center
                             )
                             androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(12.dp))
-                            if (!activeNote?.effectiveQuestionText.isNullOrBlank()) {
+                            val qSide = NoteTtsText.forQuestion(activeNote)
+                            val aSide = NoteTtsText.forAnswer(activeNote)
+                            if (qSide.primaryDisplayText.isNotEmpty()) {
                                 val qLocPrefix = NoteLocale.shortBadge(activeNote?.questionLocale)?.let { "[$it] " }.orEmpty()
                                 Text(
-                                    text = "Q: $qLocPrefix${activeNote!!.effectiveQuestionText}",
+                                    text = "Q: $qLocPrefix${qSide.primaryDisplayText}",
                                     style = MaterialTheme.typography.bodyLarge,
                                     textAlign = TextAlign.Center
                                 )
+                                if (qSide.hasDistinctSpokenText) {
+                                    Text(
+                                        text = "Spoken Q: ${qSide.spokenOverride}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
-                            if (!activeNote?.effectiveAnswerText.isNullOrBlank()) {
+                            if (aSide.primaryDisplayText.isNotEmpty()) {
                                 val aLocPrefix = NoteLocale.shortBadge(activeNote?.answerLocale)?.let { "[$it] " }.orEmpty()
                                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "A: $aLocPrefix${activeNote!!.effectiveAnswerText}",
+                                    text = "A: $aLocPrefix${aSide.primaryDisplayText}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center
                                 )
+                                if (aSide.hasDistinctSpokenText) {
+                                    Text(
+                                        text = "Spoken A: ${aSide.spokenOverride}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                             if (!activeNote?.aiFeedback.isNullOrBlank()) {
                                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(10.dp))
@@ -764,7 +842,9 @@ class PracticeModeComposerManager @Inject constructor(
                         val activeNote = noteState.value?.currentNote
                         val isAnswerSide = notePart.partIsAnswer
                         val maxHintSteps = if (!isAnswerSide) {
-                            ProgressiveAnswerHint.maxSteps(activeNote?.effectiveAnswerText)
+                            ProgressiveAnswerHint.maxSteps(
+                                NoteTtsText.forAnswer(activeNote).textForProgressiveHint
+                            )
                         } else {
                             0
                         }
@@ -1334,16 +1414,120 @@ class PracticeModeComposerManager @Inject constructor(
 
 
 @Composable
+internal fun DualNoteTextDisplay(
+    sideText: NoteSideText,
+    modifier: Modifier = Modifier,
+) {
+    if (sideText.primaryDisplayText.isEmpty()) return
+    if (!sideText.hasDistinctSpokenText) {
+        Text(
+            text = sideText.primaryDisplayText,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = modifier,
+            textAlign = TextAlign.Center,
+        )
+        return
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = sideText.visualText,
+            style = if (sideText.isShortVisualExpression) {
+                MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                )
+            } else {
+                MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.Medium,
+                )
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth(0.72f)
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Divider(
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            Text(
+                text = "Spoken",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Divider(
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+        }
+        Text(
+            text = sideText.spokenOverride!!,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun DualNoteTextDisplaySymbolPreview() {
+    MaterialTheme {
+        Surface {
+            DualNoteTextDisplay(
+                sideText = NoteTtsText.resolve("!!", "Exclamation point, exclamation point."),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            )
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun DualNoteTextDisplayCodePreview() {
+    MaterialTheme {
+        Surface {
+            DualNoteTextDisplay(
+                sideText = NoteTtsText.resolve("string | number", "string pipe number."),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun PendingCommandBadge(
     commandCount: Int,
     label: String,
+    isAnswerMode: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val (containerColor, contentColor) = when (commandCount) {
-        1, 3, 7 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        2, 4, 8 -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        5 -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.onPrimary
-        6 -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+    val (containerColor, contentColor) = when {
+        !isAnswerMode && commandCount == 2 ->
+            MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.onPrimary
+        commandCount in listOf(1, 3, 7) ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        commandCount in listOf(2, 4, 8) ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        commandCount == 5 ->
+            MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.onPrimary
+        commandCount == 6 ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
     Box(

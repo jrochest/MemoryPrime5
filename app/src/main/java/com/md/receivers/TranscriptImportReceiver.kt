@@ -11,6 +11,7 @@ import android.widget.Toast
 import com.md.DbContants
 import com.md.NotesProvider
 import com.md.modesetters.NoteLocale
+import com.md.modesetters.NoteTtsText
 import com.md.provider.AbstractDeck
 import com.md.provider.AbstractNote
 import com.md.provider.Deck
@@ -142,8 +143,20 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                         val incomingHint = obj.optString("aiHint", "")
                             .ifBlank { obj.optString("hint", "") }
                             .trim()
-                        val incomingQuestionLocale = NoteLocale.normalize(obj.optString("questionLocale", ""))
-                        val incomingAnswerLocale = NoteLocale.normalize(obj.optString("answerLocale", ""))
+                        val incomingQuestionLocale = NoteLocale.normalize(
+                            if (obj.isNull("questionLocale")) "" else obj.optString("questionLocale", "")
+                        )
+                        val incomingAnswerLocale = NoteLocale.normalize(
+                            if (obj.isNull("answerLocale")) "" else obj.optString("answerLocale", "")
+                        )
+                        val incomingQuestionTtsText = NoteTtsText.normalizeOverride(
+                            qText,
+                            if (obj.isNull("questionTtsText")) "" else obj.optString("questionTtsText", "")
+                        )
+                        val incomingAnswerTtsText = NoteTtsText.normalizeOverride(
+                            aText,
+                            if (obj.isNull("answerTtsText")) "" else obj.optString("answerTtsText", "")
+                        )
                         val insertValues = ContentValues().apply {
                             put(AbstractNote.CATEGORY, category)
                             put(AbstractNote.QUESTION, "")
@@ -191,6 +204,12 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             }
                             if (incomingAnswerLocale.isNotEmpty()) {
                                 put(AbstractNote.ANSWER_LOCALE, incomingAnswerLocale)
+                            }
+                            if (incomingQuestionTtsText.isNotEmpty()) {
+                                put(AbstractNote.QUESTION_TTS_TEXT, incomingQuestionTtsText)
+                            }
+                            if (incomingAnswerTtsText.isNotEmpty()) {
+                                put(AbstractNote.ANSWER_TTS_TEXT, incomingAnswerTtsText)
                             }
                         }
                         val uri = appContext.contentResolver.insert(AbstractNote.CONTENT_URI, insertValues)
@@ -263,13 +282,25 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                     }
                     val hasQuestionLocaleField = obj.has("questionLocale")
                     val incomingQuestionLocaleVal = if (hasQuestionLocaleField) {
-                        NoteLocale.normalize(obj.optString("questionLocale", ""))
+                        NoteLocale.normalize(if (obj.isNull("questionLocale")) "" else obj.optString("questionLocale", ""))
                     } else {
                         null
                     }
                     val hasAnswerLocaleField = obj.has("answerLocale")
                     val incomingAnswerLocaleVal = if (hasAnswerLocaleField) {
-                        NoteLocale.normalize(obj.optString("answerLocale", ""))
+                        NoteLocale.normalize(if (obj.isNull("answerLocale")) "" else obj.optString("answerLocale", ""))
+                    } else {
+                        null
+                    }
+                    val hasQuestionTtsField = obj.has("questionTtsText")
+                    val incomingQuestionTtsRaw = if (hasQuestionTtsField) {
+                        if (obj.isNull("questionTtsText")) "" else obj.optString("questionTtsText", "").trim()
+                    } else {
+                        null
+                    }
+                    val hasAnswerTtsField = obj.has("answerTtsText")
+                    val incomingAnswerTtsRaw = if (hasAnswerTtsField) {
+                        if (obj.isNull("answerTtsText")) "" else obj.optString("answerTtsText", "").trim()
                     } else {
                         null
                     }
@@ -283,12 +314,18 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                     if (!hasAiFields && hasHintField && incomingHintVal != null) {
                         values.put(AbstractNote.AI_HINT, incomingHintVal)
                     }
-                    if (!hasAiFields && (hasQuestionLocaleField || hasAnswerLocaleField)) {
+                    if (!hasAiFields && (hasQuestionLocaleField || hasAnswerLocaleField || hasQuestionTtsField || hasAnswerTtsField)) {
                         if (incomingQuestionLocaleVal != null) {
                             values.put(AbstractNote.QUESTION_LOCALE, incomingQuestionLocaleVal)
                         }
                         if (incomingAnswerLocaleVal != null) {
                             values.put(AbstractNote.ANSWER_LOCALE, incomingAnswerLocaleVal)
+                        }
+                        if (incomingQuestionTtsRaw != null) {
+                            values.put(AbstractNote.QUESTION_TTS_TEXT, incomingQuestionTtsRaw)
+                        }
+                        if (incomingAnswerTtsRaw != null) {
+                            values.put(AbstractNote.ANSWER_TTS_TEXT, incomingAnswerTtsRaw)
                         }
                         if (obj.has("useTtsForQuestion")) {
                             values.put(
@@ -363,6 +400,26 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             if (hasHintField && incomingHintVal != null) {
                                 values.put(AbstractNote.AI_HINT, incomingHintVal)
                             }
+                            val normalizedQTts = if (hasQuestionTtsField) {
+                                NoteTtsText.normalizeOverride(stagedQ, incomingQuestionTtsRaw)
+                            } else if (stagedQ != null) {
+                                ""
+                            } else {
+                                null
+                            }
+                            val normalizedATts = if (hasAnswerTtsField) {
+                                NoteTtsText.normalizeOverride(stagedA, incomingAnswerTtsRaw)
+                            } else if (stagedA != null) {
+                                ""
+                            } else {
+                                null
+                            }
+                            if (normalizedQTts != null) {
+                                values.put(AbstractNote.QUESTION_TTS_TEXT, normalizedQTts)
+                            }
+                            if (normalizedATts != null) {
+                                values.put(AbstractNote.ANSWER_TTS_TEXT, normalizedATts)
+                            }
                             if (hasQuestionLocaleField && incomingQuestionLocaleVal != null) {
                                 values.put(AbstractNote.QUESTION_LOCALE, incomingQuestionLocaleVal)
                             }
@@ -383,7 +440,7 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             } else if (incomingStatus == AbstractNote.AI_STATUS_APPROVED) {
                                 values.put(
                                     AbstractNote.USE_TTS_FOR_QUESTION,
-                                    if (!stagedQ.isNullOrBlank()) 1 else 0
+                                    if (!stagedQ.isNullOrBlank() || !normalizedQTts.isNullOrBlank()) 1 else 0
                                 )
                             } else if (incomingStatus == AbstractNote.AI_STATUS_NONE ||
                                 incomingStatus == AbstractNote.AI_STATUS_DISMISSED
@@ -399,7 +456,7 @@ class TranscriptImportReceiver : BroadcastReceiver() {
                             } else if (incomingStatus == AbstractNote.AI_STATUS_APPROVED) {
                                 values.put(
                                     AbstractNote.USE_TTS_FOR_ANSWER,
-                                    if (!stagedA.isNullOrBlank()) 1 else 0
+                                    if (!stagedA.isNullOrBlank() || !normalizedATts.isNullOrBlank()) 1 else 0
                                 )
                             } else if (incomingStatus == AbstractNote.AI_STATUS_NONE ||
                                 incomingStatus == AbstractNote.AI_STATUS_DISMISSED

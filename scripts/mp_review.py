@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import concurrent.futures
+import difflib
 import glob
 import hashlib
 import json
@@ -294,12 +295,37 @@ def normalize_note_locale(raw) -> tuple[str, bool]:
     return "-".join(out), True
 
 
+RAW_TTS_OPERATOR_RE = re.compile(
+    r"(!!|\?\?|\?:|::|=>|->|\|\||&&|\s\|\s|[⌘⌥⇧⌃])"
+)
+
+
+def normalize_tts_text_override(visual_text: str | None, raw_tts_text) -> tuple[str, bool]:
+    """
+    Normalizes an optional spoken TTS override (`questionTtsText` / `answerTtsText`)
+    matching NoteTtsText.normalizeOverride() on Android.
+    Returns (normalized_text, is_valid). Blank or identical-to-visual values normalize to ("", True).
+    """
+    if raw_tts_text is None:
+        return "", True
+    if not isinstance(raw_tts_text, str):
+        return "", False
+    spoken = raw_tts_text.strip()
+    if not spoken:
+        return "", True
+    visual = (visual_text or "").strip()
+    if visual and spoken == visual:
+        return "", True
+    return spoken, True
+
+
 def cmd_export(args):
     conn = open_db_readonly()
     cols = get_table_columns(conn, "notes")
     has_ai_reviewed_at = "ai_reviewed_at" in cols
     has_tts_cols = "use_tts_for_question" in cols and "ai_suggestion_status" in cols
     has_locale_cols = "question_locale" in cols and "answer_locale" in cols
+    has_tts_text_cols = "question_tts_text" in cols and "answer_tts_text" in cols
     has_audio_updated_cols = "question_audio_updated_at" in cols and "answer_audio_updated_at" in cols
 
     deck_rows = conn.execute("SELECT _id, name FROM decks").fetchall()
@@ -329,6 +355,8 @@ def cmd_export(args):
         select_cols.extend(["ai_suggestion_status", "use_tts_for_question", "use_tts_for_answer"])
     if has_locale_cols:
         select_cols.extend(["question_locale", "answer_locale"])
+    if has_tts_text_cols:
+        select_cols.extend(["question_tts_text", "answer_tts_text"])
     if has_audio_updated_cols:
         select_cols.extend(["question_audio_updated_at", "answer_audio_updated_at"])
 
@@ -486,6 +514,13 @@ def cmd_export(args):
                 note_entry["questionLocale"] = q_loc
             if a_loc:
                 note_entry["answerLocale"] = a_loc
+        if has_tts_text_cols:
+            q_tts, _ = normalize_tts_text_override(q_trans, row["question_tts_text"])
+            a_tts, _ = normalize_tts_text_override(a_trans, row["answer_tts_text"])
+            if q_tts:
+                note_entry["questionTtsText"] = q_tts
+            if a_tts:
+                note_entry["answerTtsText"] = a_tts
         exported_notes.append(note_entry)
         if len(exported_notes) >= args.limit:
             break
@@ -573,6 +608,7 @@ def cmd_merge(args):
     clean_count = 0
     auto_music_protected = 0
     locale_tagged_count = 0
+    dual_tts_count = 0
 
     for rf in reviewed_files:
         with open(rf, "r") as f:
@@ -593,10 +629,14 @@ def cmd_merge(args):
             reason = str(item["dubiousReason"] or "").strip()
             suggested_q = str(item["suggestedQuestion"] or "").strip() or orig_q
             suggested_a = str(item["suggestedAnswer"] or "").strip() or orig_a
+            norm_q_tts, _ = normalize_tts_text_override(suggested_q, item.get("questionTtsText"))
+            norm_a_tts, _ = normalize_tts_text_override(suggested_a, item.get("answerTtsText"))
 
             has_meaningful_rewrite = (
                 (bool(suggested_q) and suggested_q != orig_q)
                 or (bool(suggested_a) and suggested_a != orig_a)
+                or bool(norm_q_tts)
+                or bool(norm_a_tts)
             )
             should_flag = is_dubious or has_meaningful_rewrite
 
@@ -670,6 +710,12 @@ def cmd_merge(args):
                 entry["answerLocale"] = norm_a_loc
             if entry.get("questionLocale") or entry.get("answerLocale"):
                 locale_tagged_count += 1
+            if "questionTtsText" in item:
+                entry["questionTtsText"] = norm_q_tts
+            if "answerTtsText" in item:
+                entry["answerTtsText"] = norm_a_tts
+            if norm_q_tts or norm_a_tts:
+                dual_tts_count += 1
 
             t_over = transcripts_override.get(n_id)
             if t_over:
@@ -732,11 +778,12 @@ def cmd_merge(args):
 
     extra_music = f", auto_music_protected={auto_music_protected}" if auto_music_protected else ""
     extra_locale = f", locale_tagged={locale_tagged_count}" if locale_tagged_count else ""
+    extra_dual_tts = f", dual_tts_text={dual_tts_count}" if dual_tts_count else ""
     print(
         f"Merged {len(merged_payload)} reviewed notes "
         f"(auto_applied_tts={applied_count}, pending={pending_count}, clean={clean_count}, "
         f"flagged_leeches={len(flagged_leeches)}"
-        f"{extra_music}{extra_locale}, model={args.model})."
+        f"{extra_music}{extra_locale}{extra_dual_tts}, model={args.model})."
     )
     for p in written_paths:
         print(f"Wrote: {p}")
@@ -956,9 +1003,14 @@ def decision_signature(
     feedback_audio: str = "",
     q_locale: str = "",
     a_locale: str = "",
+    q_tts_text: str = "",
+    a_tts_text: str = "",
 ) -> str:
+    items = [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio, q_locale, a_locale]
+    if q_tts_text or a_tts_text:
+        items.extend([q_tts_text, a_tts_text])
     payload = json.dumps(
-        [status, tts_q, tts_a, decided_at, marked_at, feedback, final_q, final_a, ai_hint, feedback_audio, q_locale, a_locale],
+        items,
         separators=(",", ":"),
         ensure_ascii=True,
     )
@@ -1033,6 +1085,7 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
     has_fb_audio_col = "ai_feedback_audio" in cols
     has_fb_audio_trans_col = "ai_feedback_audio_transcript" in cols
     has_locale_cols = "question_locale" in cols and "answer_locale" in cols
+    has_tts_text_cols = "question_tts_text" in cols and "answer_tts_text" in cols
     has_audio_updated_cols = "question_audio_updated_at" in cols and "answer_audio_updated_at" in cols
     fb_audio_cache = load_feedback_audio_cache()
 
@@ -1079,6 +1132,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         select_cols.append("ai_feedback_audio_transcript")
     if has_locale_cols:
         select_cols.extend(["question_locale", "answer_locale"])
+    if has_tts_text_cols:
+        select_cols.extend(["question_tts_text", "answer_tts_text"])
     if has_audio_updated_cols:
         select_cols.extend(["question_audio_updated_at", "answer_audio_updated_at"])
 
@@ -1113,6 +1168,16 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
         a_locale = normalize_note_locale(row["answer_locale"])[0] if has_locale_cols else ""
         final_q = (row["ai_suggested_question"] or "").strip()
         final_a = (row["ai_suggested_answer"] or "").strip()
+        q_tts_text = (
+            normalize_tts_text_override(final_q or (row["question_transcript"] or ""), row["question_tts_text"])[0]
+            if has_tts_text_cols
+            else ""
+        )
+        a_tts_text = (
+            normalize_tts_text_override(final_a or (row["answer_transcript"] or ""), row["answer_tts_text"])[0]
+            if has_tts_text_cols
+            else ""
+        )
 
         db_orig_q = (row["ai_original_suggested_question"] or "").strip() if has_feedback_cols else ""
         db_orig_a = (row["ai_original_suggested_answer"] or "").strip() if has_feedback_cols else ""
@@ -1188,6 +1253,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
                 "aiHint": ai_hint,
                 "questionLocale": q_locale,
                 "answerLocale": a_locale,
+                "questionTtsText": q_tts_text,
+                "answerTtsText": a_tts_text,
                 "userEditedQ": user_edited_q,
                 "userEditedA": user_edited_a,
                 "feedback": feedback,
@@ -1207,6 +1274,8 @@ def extract_decisions_from_db(db_path: str) -> tuple[int, list[dict]]:
                     feedback_audio,
                     q_locale,
                     a_locale,
+                    q_tts_text,
+                    a_tts_text,
                 ),
             }
         )
@@ -1474,7 +1543,11 @@ def render_action_markdown(state: dict, marked_items: list[dict]) -> str:
             orig_a = item.get("originalTranscriptA") or "(none)"
 
             lines.append(f"- **CURRENT Q:** **{cur_q}**")
+            if item.get("questionTtsText"):
+                lines.append(f"- **SPOKEN Q (TTS):** {item['questionTtsText']}")
             lines.append(f"- **CURRENT A:** **{cur_a}**")
+            if item.get("answerTtsText"):
+                lines.append(f"- **SPOKEN A (TTS):** {item['answerTtsText']}")
             if item.get("questionLocale") or item.get("answerLocale"):
                 loc_parts = []
                 if item.get("questionLocale"):
@@ -1638,7 +1711,11 @@ def render_cumulative_markdown(state: dict, marked_items: list[dict]) -> str:
             lines.append(f"- **Original Transcript A:** {item['originalTranscriptA'] or '(none)'}")
             if item["finalQ"] or item["finalA"]:
                 lines.append(f"- **Current AI Q:** **{item['finalQ'] or '(none)'}**")
+                if item.get("questionTtsText"):
+                    lines.append(f"- **Spoken Q (TTS):** {item['questionTtsText']}")
                 lines.append(f"- **Current AI A:** **{item['finalA'] or '(none)'}**")
+                if item.get("answerTtsText"):
+                    lines.append(f"- **Spoken A (TTS):** {item['answerTtsText']}")
             if item.get("questionLocale") or item.get("answerLocale"):
                 loc_parts = []
                 if item.get("questionLocale"):
@@ -1953,6 +2030,14 @@ def cmd_approve_splits(args):
             entry["category"] = int(sp["category"])
         if sp.get("hint"):
             entry["aiHint"] = str(sp["hint"]).strip()
+        if sp.get("questionTtsText"):
+            q_tts, _ = normalize_tts_text_override(q, sp.get("questionTtsText"))
+            if q_tts:
+                entry["questionTtsText"] = q_tts
+        if sp.get("answerTtsText"):
+            a_tts, _ = normalize_tts_text_override(a, sp.get("answerTtsText"))
+            if a_tts:
+                entry["answerTtsText"] = a_tts
         payload.append(entry)
 
     if not payload:
@@ -2343,11 +2428,43 @@ def audit_reviewed_batch(
             if tagged_locale:
                 stats["localeTagged"] += 1
 
-            # Raw ALL_CAPS_UNDERSCORE check
-            for fn, txt in (("Q", sq), ("A", sa)):
+            # Validate optional dual visual + spoken TTS overrides
+            q_tts_raw = item.get("questionTtsText")
+            a_tts_raw = item.get("answerTtsText")
+            q_tts, q_tts_ok = normalize_tts_text_override(sq, q_tts_raw)
+            a_tts, a_tts_ok = normalize_tts_text_override(sa, a_tts_raw)
+            if not q_tts_ok:
+                errors.append(f"Chunk {c:03d} #{nid}: invalid questionTtsText (expected string or null)")
+            if not a_tts_ok:
+                errors.append(f"Chunk {c:03d} #{nid}: invalid answerTtsText (expected string or null)")
+            if isinstance(q_tts_raw, str) and q_tts_raw.strip() and not q_tts:
+                warnings.append(f"Chunk {c:03d} #{nid}: questionTtsText is identical to suggestedQuestion (leave empty)")
+            if isinstance(a_tts_raw, str) and a_tts_raw.strip() and not a_tts:
+                warnings.append(f"Chunk {c:03d} #{nid}: answerTtsText is identical to suggestedAnswer (leave empty)")
+            if q_tts or a_tts:
+                stats["dualTtsText"] += 1
+
+            effective_tts_q = q_tts or sq
+            effective_tts_a = a_tts or sa
+
+            # Raw ALL_CAPS_UNDERSCORE check runs on the effective spoken TTS text
+            # (visual side may keep raw constants when a clean spoken override is provided).
+            for fn, txt in (("Q", effective_tts_q), ("A", effective_tts_a)):
                 m = re.findall(r"\b[A-Z]{2,}_[A-Z0-9_]+\b", txt)
                 if m:
                     errors.append(f"Chunk {c:03d} #{nid} ({fn}): raw ALL_CAPS_UNDERSCORE identifier {m}")
+
+            # Explicit spoken TTS overrides must themselves be TTS-friendly (no raw symbol operators).
+            for fn, tts_override, tts_enabled in (
+                ("Q", q_tts, use_q is not False),
+                ("A", a_tts, use_a is not False),
+            ):
+                if tts_override and tts_enabled:
+                    raw_ops = RAW_TTS_OPERATOR_RE.findall(tts_override)
+                    if raw_ops:
+                        errors.append(
+                            f"Chunk {c:03d} #{nid} ({fn}): spoken TTS override still contains raw symbol(s) {raw_ops!r}"
+                        )
 
             if len(sq.split()) > 32:
                 warnings.append(f"Chunk {c:03d} #{nid}: long question ({len(sq.split())} words)")
@@ -2394,21 +2511,167 @@ def audit_reviewed_batch(
                     f"Chunk {c:03d} #{nid}: proposedSplits is disabled — user owns splitting/adding notes"
                 )
 
-            # NATO first-letter check
+            # NATO first-letter check & unsolicited NATO cue guardrail
+            orig_q_tokens = set(re.findall(r"[A-Za-z-]+", orig_q.lower()))
+            # Spoken cues count as NATO-style requests: NATO words, "M-word" / "P phrase",
+            # or a bare uppercase initials token like "SC".
+            spoken_cue_letters = {
+                m.group(1).lower()
+                for m in re.finditer(r"\b([A-Za-z])[- ](?:word|phrase)s?\b", orig_q)
+            }
+            spoken_initials = {
+                tok.lower() for tok in re.findall(r"\b[A-Z]{2,3}\b", orig_q)
+            }
+            orig_has_nato = bool(orig_q_tokens & set(NATO_LETTERS.keys())) or bool(spoken_cue_letters)
+            feedback_blob = (
+                str((src or {}).get("aiFeedback") or "")
+                + " "
+                + str((src or {}).get("aiFeedbackAudioTranscript") or "")
+            ).lower()
+            feedback_tokens = set(re.findall(r"[A-Za-z-]+", feedback_blob))
+            feedback_requests_hint = (
+                "hint" in feedback_tokens
+                or "nato" in feedback_tokens
+                or bool(feedback_tokens & set(NATO_LETTERS.keys()))
+            )
             for m in re.finditer(r"\(Hint:\s*([^)]+)\)", sq, re.IGNORECASE):
                 cue = m.group(1)
                 nato = [NATO_LETTERS[w] for w in re.findall(r"[A-Za-z-]+", cue.lower()) if w in NATO_LETTERS]
                 if nato:
-                    ans_words = re.findall(r"[A-Za-z0-9]+", sa.lower())
-                    ans_no_art = ans_words[1:] if ans_words and ans_words[0] in ("a", "an", "the") else ans_words
+                    hint_initials = "".join(nato)
+                    spoken_initials_match = hint_initials in spoken_initials
+                    if (
+                        orig_q.strip()
+                        and not orig_has_nato
+                        and not spoken_initials_match
+                        and not feedback_requests_hint
+                        and (src or {}).get("source") != "antigravity-text-draft"
+                    ):
+                        errors.append(
+                            f"Chunk {c:03d} #{nid}: unsolicited NATO hint '(Hint: {cue})' added "
+                            f"(speaker did not say a NATO cue; rely on the on-demand progressive Hint button)"
+                        )
+                    ans_candidates = [sa]
+                    if a_tts and a_tts != sa:
+                        ans_candidates.append(a_tts)
                     fl = nato[0]
-                    ok = (
-                        (ans_words and ans_words[0].startswith(fl))
-                        or (ans_no_art and ans_no_art[0].startswith(fl))
-                        or any(w.startswith(fl) for w in ans_words)
-                    )
+                    ok = False
+                    for cand_ans in ans_candidates:
+                        ans_words = re.findall(r"[A-Za-z0-9]+", cand_ans.lower())
+                        ans_no_art = ans_words[1:] if ans_words and ans_words[0] in ("a", "an", "the") else ans_words
+                        if (
+                            (ans_words and ans_words[0].startswith(fl))
+                            or (ans_no_art and ans_no_art[0].startswith(fl))
+                            or any(w.startswith(fl) for w in ans_words)
+                        ):
+                            ok = True
+                            break
                     if not ok:
                         errors.append(f"Chunk {c:03d} #{nid}: NATO cue '{cue}' does not match answer '{sa}'")
+
+            # Zero answer-word / root-stem leak guardrail (for newly introduced question words)
+            orig_a = str((src or {}).get("answerTranscript") or "")
+            if orig_q.strip() and use_q is not False and not item.get("allowOverlapConfirmed"):
+                sq_combined_no_hint = re.sub(
+                    r"\(Hint:\s*[^)]+\)", "", f"{sq} {q_tts}".strip(), flags=re.IGNORECASE
+                )
+                sq_no_hint = re.sub(r"\(Hint:\s*[^)]+\)", "", sq, flags=re.IGNORECASE)
+                # Forced-choice ("A or B") and True/False prompts legitimately contain candidate answers.
+                is_forced_choice = bool(re.search(r"\bor\b", sq_combined_no_hint.lower())) or bool(
+                    re.match(r"^(yes|no|true|false|both|neither)\b", sa.lower())
+                )
+                if not is_forced_choice:
+                    _leak_stop = {
+                        "the", "and", "for", "with", "that", "this", "from", "what", "which", "who",
+                        "when", "where", "why", "how", "into", "onto", "over", "under", "about", "above",
+                        "below", "between", "through", "during", "before", "after", "does", "did", "are",
+                        "was", "were", "has", "have", "had", "not", "but", "its", "his", "her", "their",
+                        "our", "your", "one", "two", "three", "four", "five", "six", "seven", "eight",
+                        "nine", "ten", "first", "second", "third", "most", "more", "less", "than", "also",
+                        "used", "uses", "using", "called", "known", "name", "named", "term", "word",
+                        "phrase", "blank", "besides", "unlike", "rather", "instead", "make", "makes",
+                        "made", "being", "been", "only", "other", "many", "some", "such", "very", "just",
+                        "like", "same", "part", "form", "type", "kind", "group", "high", "long", "large",
+                        "small", "great", "good", "best", "main", "major", "new", "old", "world", "time",
+                        "year", "years", "life", "people", "person", "thing", "things", "place", "system",
+                        "song", "band", "book", "movie", "film", "city", "state", "country", "music",
+                        "show", "game", "team", "clip", "track", "rule", "rules", "mode", "class",
+                        "method", "function", "file", "code", "data", "list", "value", "number",
+                    } | set(NATO_LETTERS.keys())
+                    _common_prefixes = {
+                        "inter", "under", "over", "trans", "super", "micro", "macro", "multi", "ultra",
+                        "counter", "contra", "hyper", "hydro", "neuro", "psych", "photo", "electro",
+                        "thermo", "proto", "pseudo", "intro", "retro", "extra", "infra",
+                    }
+                    # Unicode-aware word tokens so accented words (e.g. "Münster") stay whole.
+                    _word3 = r"[^\W\d_]{3,}"
+                    _word4 = r"[^\W\d_]{4,}"
+                    oq_words = [w for w in re.findall(_word3, orig_q.lower())]
+                    oq_set = set(oq_words)
+                    sq_words = [
+                        w for w in re.findall(_word4, sq_combined_no_hint.lower())
+                        if w not in _leak_stop and w not in oq_set
+                    ]
+                    # Filter out probable Whisper ASR typo repairs (close string match to an original Q token)
+                    newly_added_q = [
+                        w for w in dict.fromkeys(sq_words)
+                        if not any(
+                            difflib.SequenceMatcher(None, w, ow).ratio() >= 0.72
+                            for ow in oq_words
+                        )
+                    ]
+                    ans_content = [
+                        w for w in dict.fromkeys(re.findall(_word4, f"{sa} {a_tts}".lower()))
+                        if w not in _leak_stop
+                    ]
+                    leaks_found: list[str] = []
+                    soft_leaks: list[str] = []
+                    for qw in newly_added_q:
+                        for aw in ans_content:
+                            if qw == aw:
+                                leaks_found.append(f"'{qw}'=='{aw}'")
+                                break
+                            if len(aw) >= 4 and len(qw) >= 5 and aw in qw:
+                                leaks_found.append(f"'{qw}' contains '{aw}'")
+                                break
+                            if len(qw) >= 5 and len(aw) >= 5 and qw in aw:
+                                leaks_found.append(f"'{qw}' in '{aw}'")
+                                break
+                            if (
+                                len(qw) >= 6
+                                and len(aw) >= 6
+                                and qw[:5] == aw[:5]
+                                and qw[:5] not in _common_prefixes
+                            ):
+                                # Shared 5-letter prefix only (e.g. sibling API names): warn, don't block.
+                                soft_leaks.append(f"'{qw}'~'{aw}'")
+                                break
+                    if leaks_found:
+                        errors.append(
+                            f"Chunk {c:03d} #{nid}: answer-word/stem leak introduced into suggestedQuestion "
+                            f"({', '.join(leaks_found[:3])}; remove giveaway or set allowOverlapConfirmed=true if unavoidable)"
+                        )
+                    if soft_leaks:
+                        warnings.append(
+                            f"Chunk {c:03d} #{nid}: possible answer-prefix overlap in suggestedQuestion "
+                            f"({', '.join(soft_leaks[:3])}); confirm it is not a giveaway"
+                        )
+
+                # Unmentioned year/date injection & heavy question bloat warnings
+                is_fact_check = "fact-check" in dreason.lower() or "fact check" in dreason.lower()
+                if not is_fact_check:
+                    orig_years = set(re.findall(r"\b(1[0-9]{3}|20[0-2][0-9])\b", orig_q + " " + orig_a))
+                    new_years = set(re.findall(r"\b(1[0-9]{3}|20[0-2][0-9])\b", sq_no_hint)) - orig_years
+                    if new_years:
+                        warnings.append(
+                            f"Chunk {c:03d} #{nid}: injected unmentioned year(s) {sorted(new_years)} into question"
+                        )
+                    oq_wc = len(re.findall(r"[A-Za-z0-9']+", orig_q))
+                    sq_wc = len(re.findall(r"[A-Za-z0-9']+", sq_no_hint))
+                    if oq_wc >= 4 and sq_wc >= oq_wc + 10 and sq_wc >= oq_wc * 2:
+                        warnings.append(
+                            f"Chunk {c:03d} #{nid}: heavy question expansion ({oq_wc} -> {sq_wc} words; keep prompts sparse)"
+                        )
 
     if len(all_ids) != len(set(all_ids)):
         errors.append(f"Duplicate note IDs across audited chunks ({len(all_ids)} total, {len(set(all_ids))} unique)")

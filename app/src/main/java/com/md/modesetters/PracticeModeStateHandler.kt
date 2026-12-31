@@ -181,6 +181,11 @@ class PracticeModeStateHandler @Inject constructor(
                     ) {
                         practiceModeViewModel.hintRevealStateFlow.value = null
                     }
+                    // Preserve activeNoteHintUsedStepFlow across Question -> Answer on the same note
+                    // so Answer-side grading respects any progressive hint revealed on the Question side.
+                    if (practiceModeViewModel.activeNoteHintUsedStepFlow.value?.noteId != noteState.currentNote.id) {
+                        practiceModeViewModel.activeNoteHintUsedStepFlow.value = null
+                    }
                     repeatCoordinator.clearForNewNotePart()
                     MoveManager.replaceMoveJobWith(activity.lifecycleScope.launch(mainDispatcher) {
                         // Let any short command confirmation ("bad", "postponed", "back", etc.)
@@ -202,7 +207,7 @@ class PracticeModeStateHandler @Inject constructor(
                             }
 
                             if (part.partIsAnswer) {
-                                val answerText = note.effectiveAnswerText
+                                val answerText = note.effectiveAnswerTtsText
                                 val useTts = (note.isUseTtsForAnswer || note.answer.isNullOrBlank()) &&
                                     !answerText.isNullOrBlank()
                                 val ttsResult = if (useTts) {
@@ -225,7 +230,7 @@ class PracticeModeStateHandler @Inject constructor(
                                     )
                                 }
                             } else {
-                                val questionText = note.effectiveQuestionText
+                                val questionText = note.effectiveQuestionTtsText
                                 val useTts = (note.isUseTtsForQuestion || note.question.isNullOrBlank()) &&
                                     !questionText.isNullOrBlank()
                                 val ttsResult = if (useTts) {
@@ -400,25 +405,61 @@ class PracticeModeStateHandler @Inject constructor(
     }
 
     /**
-     * Advances and displays the next progressive initials-based hint step for the current note's
-     * answer (visual-only, no TTS), postponing Q/A auto-repeat so tapping Hint never overlaps replay.
+     * Returns whether the currently focused note part is the Answer side (false on Question or empty).
      */
-    fun revealNextHintStepForCurrentNote(): String? {
+    fun isCurrentPartAnswer(): Boolean =
+        currentNotePartManager.noteStateFlow.value?.notePart?.partIsAnswer == true
+
+    /**
+     * Returns the highest progressive hint step used on [noteId] during its Question phase, or 0.
+     */
+    fun hintStepUsedForNote(noteId: Int): Int {
+        val used = practiceModeViewModel.activeNoteHintUsedStepFlow.value
+        return if (used != null && used.noteId == noteId) used.step else 0
+    }
+
+    /**
+     * Advances and displays the next progressive initials-based hint step for the current note's
+     * answer, postponing Q/A auto-repeat so requesting a hint never overlaps replay.
+     *
+     * When [speakHint] is true (e.g. triggered eyes-free from the click menu in Question mode),
+     * speaks the progressive NATO/letter hint via TTS.
+     */
+    fun revealNextHintStepForCurrentNote(speakHint: Boolean = false): String? {
         postponePlaybackRepeat()
         val noteState = currentNotePartManager.noteStateFlow.value ?: return null
         if (noteState.notePart.partIsAnswer) return null
         val note = noteState.currentNote
-        val answerText = note.effectiveAnswerText
+        val answerText = NoteTtsText.forAnswer(note).textForProgressiveHint
         val maxSteps = ProgressiveAnswerHint.maxSteps(answerText)
-        if (maxSteps <= 0) return null
+        if (maxSteps <= 0) {
+            if (speakHint) {
+                TtsSpeaker.speak("no hint available")
+            }
+            return null
+        }
         val current = practiceModeViewModel.hintRevealStateFlow.value
         val nextStep = if (current != null && current.noteId == note.id) {
             (current.step + 1).coerceAtMost(maxSteps)
         } else {
             1
         }
-        practiceModeViewModel.hintRevealStateFlow.value =
-            PracticeModeViewModel.HintRevealState(noteId = note.id, step = nextStep)
+        val newState = PracticeModeViewModel.HintRevealState(noteId = note.id, step = nextStep)
+        practiceModeViewModel.hintRevealStateFlow.value = newState
+        val prevUsed = practiceModeViewModel.activeNoteHintUsedStepFlow.value
+        val maxUsedStep = if (prevUsed != null && prevUsed.noteId == note.id) {
+            maxOf(prevUsed.step, nextStep)
+        } else {
+            nextStep
+        }
+        practiceModeViewModel.activeNoteHintUsedStepFlow.value =
+            PracticeModeViewModel.HintRevealState(noteId = note.id, step = maxUsedStep)
+        if (speakHint) {
+            val spoken = ProgressiveAnswerHint.spokenHintForStep(answerText, nextStep)
+            if (!spoken.isNullOrBlank()) {
+                TtsSpeaker.speak(spoken)
+            }
+        }
         return ProgressiveAnswerHint.hintForStep(answerText, nextStep)
     }
 
@@ -500,9 +541,10 @@ class PracticeModeStateHandler @Inject constructor(
      *   5 = Easy (effortless recall)
      *
      * On questions: flips to the answer (grade is not applied).
-     * On answers: applies the grade and moves to the next note.
+     * On answers: applies hint-aware FSRS capping (light hint caps Good/Easy -> Hard;
+     * heavy hint >=50% or full reveal caps -> Again) and moves to the next note.
      */
-    fun proceedWithGrade(grade: Int) {
+    fun proceedWithGrade(grade: Int, onResolvedAnnouncement: ((String?) -> Unit)? = null) {
         activity.lifecycleScope.launch {
             val focusedDeck = focusedQueueStateModel.deck.value
             val noteState = currentNotePartManager.noteStateFlow.value
@@ -510,10 +552,28 @@ class PracticeModeStateHandler @Inject constructor(
             if (focusedDeck != null && !focusedDeck.revisionQueue.isEmpty() && noteState != null) {
                 handlePracticeNoteState(noFocusedNoteHandler = {
                     setupFirstReviewableDeckInQuestionMode()
-                }, focusedNoteExistsHandler = { noteState ->
+                }, focusedNoteExistsHandler = { state ->
                     if (shouldProceed()) return@handlePracticeNoteState
-                    if (noteState.notePart.partIsAnswer) {
-                        updateScoreAndMoveToNext(grade, noteState.currentNote)
+                    if (state.notePart.partIsAnswer) {
+                        val usedStep = hintStepUsedForNote(state.currentNote.id)
+                        val resolved = ProgressiveAnswerHint.resolveGradeForHint(
+                            requestedGrade = grade,
+                            answerText = NoteTtsText.forAnswer(state.currentNote).textForProgressiveHint,
+                            hintStep = usedStep,
+                        )
+                        val announcement = when {
+                            resolved.wasCapped && resolved.reason == ProgressiveAnswerHint.HintGradeCapReason.CAPPED_AGAIN_HEAVY_HINT ->
+                                "again, heavy hint"
+                            resolved.wasCapped && resolved.reason == ProgressiveAnswerHint.HintGradeCapReason.CAPPED_HARD_LIGHT_HINT ->
+                                "hard, hint used"
+                            else -> null
+                        }
+                        if (onResolvedAnnouncement != null) {
+                            onResolvedAnnouncement(announcement)
+                        } else if (announcement != null) {
+                            TtsSpeaker.speak(announcement)
+                        }
+                        updateScoreAndMoveToNext(resolved.effectiveGrade, state.currentNote)
                     } else {
                         setupAnswerMode()
                     }
@@ -667,11 +727,15 @@ class PracticeModeStateHandler @Inject constructor(
         }
 
         if (shouldRequeue) {
-            deck.revisionQueue.updateNote(currentNote, keepQueueLocation = false)
+            // Re-insert ~10 cards ahead for intra-session relearning instead of burying at the
+            // tail of a multi-thousand-card backlog.
+            deck.revisionQueue.requeueForRelearning(currentNote)
             missCounter++
         } else {
             deck.revisionQueue.removeNote(currentNote.id)
         }
+        practiceModeViewModel.hintRevealStateFlow.value = null
+        practiceModeViewModel.activeNoteHintUsedStepFlow.value = null
     }
 
     fun deleteNote() {

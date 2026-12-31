@@ -52,6 +52,7 @@ import com.md.AudioPlayer
 import com.md.DbNoteEditor
 import com.md.modesetters.DeckLoadManager
 import com.md.modesetters.NoteLocale
+import com.md.modesetters.NoteTtsText
 import com.md.modesetters.TtsSpeaker
 import com.md.provider.AbstractNote
 import com.md.provider.Note
@@ -248,8 +249,8 @@ class AiNotesComposeManager @Inject constructor(
                     onPlayOriginal = { note -> playOriginalFiles(note.question, note.answer) },
                     onPlayTts = { note ->
                         playTtsParts(
-                            note.effectiveQuestionText to note.questionLocale,
-                            note.effectiveAnswerText to note.answerLocale,
+                            note.effectiveQuestionTtsText to note.questionLocale,
+                            note.effectiveAnswerTtsText to note.answerLocale,
                         )
                     },
                     onPlayFeedbackAudio = { note -> playOriginalFiles(note.aiFeedbackAudio) },
@@ -277,8 +278,8 @@ class AiNotesComposeManager @Inject constructor(
                     onPlayOriginal = { note -> playOriginalFiles(note.question, note.answer) },
                     onPlayTts = { note ->
                         playTtsParts(
-                            note.effectiveQuestionText to note.questionLocale,
-                            note.effectiveAnswerText to note.answerLocale,
+                            note.effectiveQuestionTtsText to note.questionLocale,
+                            note.effectiveAnswerTtsText to note.answerLocale,
                         )
                     },
                     onStopAudio = { stopPlayback() },
@@ -337,10 +338,12 @@ class AiNotesComposeManager @Inject constructor(
                             }
                         }
                     },
-                    onApproveTts = { note, q, a, qLoc, aLoc, feedback ->
+                    onApproveTts = { note, q, a, qTts, aTts, qLoc, aLoc, feedback ->
                         val updated = note.clone().apply {
                             aiSuggestedQuestion = q
                             aiSuggestedAnswer = a
+                            questionTtsText = NoteTtsText.normalizeOverride(q, qTts)
+                            answerTtsText = NoteTtsText.normalizeOverride(a, aTts)
                             questionLocale = NoteLocale.normalize(qLoc)
                             answerLocale = NoteLocale.normalize(aLoc)
                             aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
@@ -350,10 +353,12 @@ class AiNotesComposeManager @Inject constructor(
                         }
                         persistAndSync(updated, "Approved with TTS")
                     },
-                    onApproveTextOnly = { note, q, a, qLoc, aLoc, feedback ->
+                    onApproveTextOnly = { note, q, a, qTts, aTts, qLoc, aLoc, feedback ->
                         val updated = note.clone().apply {
                             aiSuggestedQuestion = q
                             aiSuggestedAnswer = a
+                            questionTtsText = NoteTtsText.normalizeOverride(q, qTts)
+                            answerTtsText = NoteTtsText.normalizeOverride(a, aTts)
                             questionLocale = NoteLocale.normalize(qLoc)
                             answerLocale = NoteLocale.normalize(aLoc)
                             aiSuggestionStatus = AbstractNote.AI_STATUS_APPROVED
@@ -388,11 +393,13 @@ class AiNotesComposeManager @Inject constructor(
                     stopPlayback()
                     editingImprovedNote = null
                 },
-                onSave = { newQ, newA, ttsQ, ttsA, qLoc, aLoc, feedback, keepMarked ->
+                onSave = { newQ, newA, newQTts, newATts, ttsQ, ttsA, qLoc, aLoc, feedback, keepMarked ->
                     editingImprovedNote = null
                     val updated = noteToEdit.clone().apply {
                         aiSuggestedQuestion = newQ
                         aiSuggestedAnswer = newA
+                        questionTtsText = NoteTtsText.normalizeOverride(newQ, newQTts)
+                        answerTtsText = NoteTtsText.normalizeOverride(newA, newATts)
                         isUseTtsForQuestion = ttsQ
                         isUseTtsForAnswer = ttsA
                         questionLocale = NoteLocale.normalize(qLoc)
@@ -490,10 +497,26 @@ class AiNotesComposeManager @Inject constructor(
                             text = "Current Q: ${note.effectiveQuestionText ?: "(no transcript)"}",
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        val qSpoken = note.effectiveQuestionTtsOverride
+                        if (!qSpoken.isNullOrBlank()) {
+                            Text(
+                                text = "Spoken Q (TTS): $qSpoken",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
                             text = "Current A: ${note.effectiveAnswerText ?: "(no transcript)"}",
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        val aSpoken = note.effectiveAnswerTtsOverride
+                        if (!aSpoken.isNullOrBlank()) {
+                            Text(
+                                text = "Spoken A (TTS): $aSpoken",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (note.aiSuggestionStatus == AbstractNote.AI_STATUS_PENDING &&
                             (!note.aiSuggestedQuestion.isNullOrBlank() || !note.aiSuggestedAnswer.isNullOrBlank())
                         ) {
@@ -590,6 +613,7 @@ class AiNotesComposeManager @Inject constructor(
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun PendingTab(
         notes: List<Note>,
@@ -600,8 +624,8 @@ class AiNotesComposeManager @Inject constructor(
         onPreviewTts: (String, String) -> Unit,
         onStopAudio: () -> Unit,
         onApproveAllTts: () -> Unit,
-        onApproveTts: (Note, String, String, String, String, String) -> Unit,
-        onApproveTextOnly: (Note, String, String, String, String, String) -> Unit,
+        onApproveTts: (Note, String, String, String, String, String, String, String) -> Unit,
+        onApproveTextOnly: (Note, String, String, String, String, String, String, String) -> Unit,
         onDismiss: (Note, String) -> Unit,
         onOpenSettings: () -> Unit,
     ) {
@@ -641,6 +665,15 @@ class AiNotesComposeManager @Inject constructor(
                 note.aiSuggestedAnswer?.takeIf { it.isNotBlank() }
                     ?: note.answerTranscript.orEmpty()
             )
+        }
+        var editedQuestionTts by remember(note.id, note.questionTtsText) {
+            mutableStateOf(note.questionTtsText.orEmpty())
+        }
+        var editedAnswerTts by remember(note.id, note.answerTtsText) {
+            mutableStateOf(note.answerTtsText.orEmpty())
+        }
+        var showSpokenFields by remember(note.id, note.questionTtsText, note.answerTtsText) {
+            mutableStateOf(!note.questionTtsText.isNullOrBlank() || !note.answerTtsText.isNullOrBlank())
         }
         var editedQuestionLocale by remember(note.id, note.questionLocale) {
             mutableStateOf(NoteLocale.normalize(note.questionLocale))
@@ -786,6 +819,32 @@ class AiNotesComposeManager @Inject constructor(
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2
                     )
+                    Spacer(Modifier.height(6.dp))
+                    FilterChip(
+                        selected = showSpokenFields,
+                        onClick = { showSpokenFields = !showSpokenFields },
+                        label = { Text(if (showSpokenFields) "Hide separate spoken TTS text" else "+ Separate spoken TTS text") }
+                    )
+                    if (showSpokenFields) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = editedQuestionTts,
+                            onValueChange = { editedQuestionTts = it },
+                            label = { Text("Question Spoken / TTS (optional)") },
+                            placeholder = { Text("Leave blank to speak question as written") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 1
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = editedAnswerTts,
+                            onValueChange = { editedAnswerTts = it },
+                            label = { Text("Answer Spoken / TTS (optional)") },
+                            placeholder = { Text("e.g. Exclamation point, exclamation point.") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 1
+                        )
+                    }
 
                     Spacer(Modifier.height(8.dp))
                     LocalePartSelector(
@@ -807,17 +866,19 @@ class AiNotesComposeManager @Inject constructor(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val compactPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        val previewQ = editedQuestionTts.trim().ifEmpty { editedQuestion.trim() }
+                        val previewA = editedAnswerTts.trim().ifEmpty { editedAnswer.trim() }
                         FilledTonalButton(
-                            enabled = editedQuestion.isNotBlank(),
+                            enabled = previewQ.isNotBlank(),
                             contentPadding = compactPadding,
-                            onClick = { onPreviewTts(editedQuestion, editedQuestionLocale) }
+                            onClick = { onPreviewTts(previewQ, editedQuestionLocale) }
                         ) {
                             Text("Preview TTS Q", maxLines = 1)
                         }
                         FilledTonalButton(
-                            enabled = editedAnswer.isNotBlank(),
+                            enabled = previewA.isNotBlank(),
                             contentPadding = compactPadding,
-                            onClick = { onPreviewTts(editedAnswer, editedAnswerLocale) }
+                            onClick = { onPreviewTts(previewA, editedAnswerLocale) }
                         ) {
                             Text("Preview TTS A", maxLines = 1)
                         }
@@ -850,6 +911,8 @@ class AiNotesComposeManager @Inject constructor(
                                     note,
                                     editedQuestion.trim(),
                                     editedAnswer.trim(),
+                                    editedQuestionTts.trim(),
+                                    editedAnswerTts.trim(),
                                     editedQuestionLocale,
                                     editedAnswerLocale,
                                     feedbackText
@@ -865,6 +928,8 @@ class AiNotesComposeManager @Inject constructor(
                                     note,
                                     editedQuestion.trim(),
                                     editedAnswer.trim(),
+                                    editedQuestionTts.trim(),
+                                    editedAnswerTts.trim(),
                                     editedQuestionLocale,
                                     editedAnswerLocale,
                                     feedbackText
@@ -943,10 +1008,26 @@ class AiNotesComposeManager @Inject constructor(
                             text = "Improved Q: ${note.effectiveQuestionText.orEmpty()}",
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        val qSpoken = note.effectiveQuestionTtsOverride
+                        if (!qSpoken.isNullOrBlank()) {
+                            Text(
+                                text = "Spoken Q (TTS): $qSpoken",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
                             text = "Improved A: ${note.effectiveAnswerText.orEmpty()}",
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        val aSpoken = note.effectiveAnswerTtsOverride
+                        if (!aSpoken.isNullOrBlank()) {
+                            Text(
+                                text = "Spoken A (TTS): $aSpoken",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         val hasOriginalAudio = !note.question.isNullOrBlank() || !note.answer.isNullOrBlank()
                         Spacer(Modifier.height(6.dp))
                         if (hasOriginalAudio) {
@@ -1063,7 +1144,15 @@ class AiNotesComposeManager @Inject constructor(
                         Text("Original A: ${note.answerTranscript ?: "(none)"}", style = MaterialTheme.typography.bodySmall)
                         Divider(modifier = Modifier.padding(vertical = 6.dp))
                         Text("Suggested Q: ${note.aiSuggestedQuestion ?: "(none)"}", style = MaterialTheme.typography.bodyMedium)
+                        val dismissedQSpoken = NoteTtsText.normalizeOverride(note.aiSuggestedQuestion, note.questionTtsText)
+                        if (dismissedQSpoken.isNotEmpty()) {
+                            Text("Spoken Q (TTS): $dismissedQSpoken", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Text("Suggested A: ${note.aiSuggestedAnswer ?: "(none)"}", style = MaterialTheme.typography.bodyMedium)
+                        val dismissedASpoken = NoteTtsText.normalizeOverride(note.aiSuggestedAnswer, note.answerTtsText)
+                        if (dismissedASpoken.isNotEmpty()) {
+                            Text("Spoken A (TTS): $dismissedASpoken", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         AiEditAndFeedbackLines(note)
                         Spacer(Modifier.height(8.dp))
                         FilledTonalButton(onClick = { onRestoreToPending(note) }) {
@@ -1212,15 +1301,21 @@ class AiNotesComposeManager @Inject constructor(
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun EditImprovedNoteDialog(
         note: Note,
         onPreviewTts: (String, String) -> Unit,
         onDismiss: () -> Unit,
-        onSave: (String, String, Boolean, Boolean, String, String, String, Boolean) -> Unit
+        onSave: (String, String, String, String, Boolean, Boolean, String, String, String, Boolean) -> Unit
     ) {
         var qText by remember(note.id) { mutableStateOf(note.aiSuggestedQuestion ?: note.questionTranscript.orEmpty()) }
         var aText by remember(note.id) { mutableStateOf(note.aiSuggestedAnswer ?: note.answerTranscript.orEmpty()) }
+        var qTtsText by remember(note.id) { mutableStateOf(note.questionTtsText.orEmpty()) }
+        var aTtsText by remember(note.id) { mutableStateOf(note.answerTtsText.orEmpty()) }
+        var showSpokenFields by remember(note.id) {
+            mutableStateOf(!note.questionTtsText.isNullOrBlank() || !note.answerTtsText.isNullOrBlank())
+        }
         var ttsQ by remember(note.id) { mutableStateOf(note.isUseTtsForQuestion) }
         var ttsA by remember(note.id) { mutableStateOf(note.isUseTtsForAnswer) }
         var qLocale by remember(note.id) { mutableStateOf(NoteLocale.normalize(note.questionLocale)) }
@@ -1246,6 +1341,30 @@ class AiNotesComposeManager @Inject constructor(
                         label = { Text("Improved Answer") },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(6.dp))
+                    FilterChip(
+                        selected = showSpokenFields,
+                        onClick = { showSpokenFields = !showSpokenFields },
+                        label = { Text(if (showSpokenFields) "Hide separate spoken TTS text" else "+ Separate spoken TTS text") }
+                    )
+                    if (showSpokenFields) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = qTtsText,
+                            onValueChange = { qTtsText = it },
+                            label = { Text("Question Spoken / TTS (optional)") },
+                            placeholder = { Text("Leave blank to speak question as written") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = aTtsText,
+                            onValueChange = { aTtsText = it },
+                            label = { Text("Answer Spoken / TTS (optional)") },
+                            placeholder = { Text("e.g. Exclamation point, exclamation point.") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1255,13 +1374,14 @@ class AiNotesComposeManager @Inject constructor(
                         Text("Speak Question via TTS")
                         Switch(checked = ttsQ, onCheckedChange = { ttsQ = it })
                     }
+                    val previewQ = qTtsText.trim().ifEmpty { qText.trim() }
                     LocalePartSelector(
                         label = "Question Locale",
                         selectedLocale = qLocale,
                         onLocaleChange = { qLocale = it },
                         resetKey = note.id,
-                        onTestTts = if (qText.isNotBlank()) {
-                            { onPreviewTts(qText.trim(), qLocale) }
+                        onTestTts = if (previewQ.isNotBlank()) {
+                            { onPreviewTts(previewQ, qLocale) }
                         } else {
                             null
                         }
@@ -1275,13 +1395,14 @@ class AiNotesComposeManager @Inject constructor(
                         Text("Speak Answer via TTS")
                         Switch(checked = ttsA, onCheckedChange = { ttsA = it })
                     }
+                    val previewA = aTtsText.trim().ifEmpty { aText.trim() }
                     LocalePartSelector(
                         label = "Answer Locale",
                         selectedLocale = aLocale,
                         onLocaleChange = { aLocale = it },
                         resetKey = note.id,
-                        onTestTts = if (aText.isNotBlank()) {
-                            { onPreviewTts(aText.trim(), aLocale) }
+                        onTestTts = if (previewA.isNotBlank()) {
+                            { onPreviewTts(previewA, aLocale) }
                         } else {
                             null
                         }
@@ -1309,6 +1430,8 @@ class AiNotesComposeManager @Inject constructor(
                     onSave(
                         qText.trim(),
                         aText.trim(),
+                        qTtsText.trim(),
+                        aTtsText.trim(),
                         ttsQ,
                         ttsA,
                         qLocale,

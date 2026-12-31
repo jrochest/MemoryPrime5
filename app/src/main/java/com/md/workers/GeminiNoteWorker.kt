@@ -16,6 +16,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.md.AudioPlayer
 import com.md.modesetters.NoteLocale
+import com.md.modesetters.NoteTtsText
 import com.md.provider.AbstractNote
 import com.md.provider.Note
 import kotlinx.coroutines.Dispatchers
@@ -197,13 +198,19 @@ class GeminiNoteWorker(
                     useTtsForAnswer = candidate.useTtsForAnswer,
                     questionLocale = candidate.existingQuestionLocale,
                     answerLocale = candidate.existingAnswerLocale,
+                    questionTtsText = candidate.existingQuestionTtsText,
+                    answerTtsText = candidate.existingAnswerTtsText,
                     newStatus = candidate.currentSuggestionStatus,
                     newlyApplied = false,
                 )
             }
 
-            val answerHasApprovedOrTts = !candidate.existingSuggestedAnswer.isNullOrBlank() || candidate.useTtsForAnswer
-            val questionHasApprovedOrTts = !candidate.existingSuggestedQuestion.isNullOrBlank() || candidate.useTtsForQuestion
+            val answerHasApprovedOrTts = !candidate.existingSuggestedAnswer.isNullOrBlank() ||
+                candidate.useTtsForAnswer ||
+                candidate.existingAnswerTtsText.isNotEmpty()
+            val questionHasApprovedOrTts = !candidate.existingSuggestedQuestion.isNullOrBlank() ||
+                candidate.useTtsForQuestion ||
+                candidate.existingQuestionTtsText.isNotEmpty()
             val preserveAnswer = qReRecorded && !aReRecorded && answerHasApprovedOrTts
             val preserveQuestion = aReRecorded && !qReRecorded && questionHasApprovedOrTts
 
@@ -239,13 +246,23 @@ class GeminiNoteWorker(
             } else {
                 eval.answerLocale
             }
+            val questionTtsText = if (preserveQuestion) {
+                candidate.existingQuestionTtsText
+            } else {
+                NoteTtsText.normalizeOverride(stagedQuestion, eval.questionTtsText)
+            }
+            val answerTtsText = if (preserveAnswer) {
+                candidate.existingAnswerTtsText
+            } else {
+                NoteTtsText.normalizeOverride(stagedAnswer, eval.answerTtsText)
+            }
 
             val sideWantsApproved = shouldFlagForReview ||
-                (updateQuestionFields && eval.questionLocale.isNotEmpty()) ||
-                (updateAnswerFields && eval.answerLocale.isNotEmpty())
+                (updateQuestionFields && (eval.questionLocale.isNotEmpty() || questionTtsText.isNotEmpty())) ||
+                (updateAnswerFields && (eval.answerLocale.isNotEmpty() || answerTtsText.isNotEmpty()))
             val existingOtherSideApproved =
-                (preserveAnswer && (candidate.useTtsForAnswer || !candidate.existingSuggestedAnswer.isNullOrBlank())) ||
-                    (preserveQuestion && (candidate.useTtsForQuestion || !candidate.existingSuggestedQuestion.isNullOrBlank()))
+                (preserveAnswer && (candidate.useTtsForAnswer || !candidate.existingSuggestedAnswer.isNullOrBlank() || candidate.existingAnswerTtsText.isNotEmpty())) ||
+                    (preserveQuestion && (candidate.useTtsForQuestion || !candidate.existingSuggestedQuestion.isNullOrBlank() || candidate.existingQuestionTtsText.isNotEmpty()))
 
             val newStatus = if (sideWantsApproved || existingOtherSideApproved) {
                 AbstractNote.AI_STATUS_APPROVED
@@ -255,12 +272,14 @@ class GeminiNoteWorker(
 
             val useTtsForQuestion = when {
                 preserveQuestion -> candidate.useTtsForQuestion
-                newStatus == AbstractNote.AI_STATUS_APPROVED && sideWantsApproved -> stagedQuestion.isNotBlank()
+                newStatus == AbstractNote.AI_STATUS_APPROVED && sideWantsApproved ->
+                    stagedQuestion.isNotBlank() || questionTtsText.isNotBlank()
                 else -> candidate.useTtsForQuestion
             }
             val useTtsForAnswer = when {
                 preserveAnswer -> candidate.useTtsForAnswer
-                newStatus == AbstractNote.AI_STATUS_APPROVED && sideWantsApproved -> stagedAnswer.isNotBlank()
+                newStatus == AbstractNote.AI_STATUS_APPROVED && sideWantsApproved ->
+                    stagedAnswer.isNotBlank() || answerTtsText.isNotBlank()
                 else -> candidate.useTtsForAnswer
             }
 
@@ -280,6 +299,8 @@ class GeminiNoteWorker(
                 useTtsForAnswer = useTtsForAnswer,
                 questionLocale = questionLocale,
                 answerLocale = answerLocale,
+                questionTtsText = questionTtsText,
+                answerTtsText = answerTtsText,
                 newStatus = finalStatus,
                 newlyApplied = sideWantsApproved && finalStatus == AbstractNote.AI_STATUS_APPROVED,
             )
@@ -303,6 +324,8 @@ class GeminiNoteWorker(
         val existingSuggestedAnswer: String? = null,
         val existingQuestionLocale: String = "",
         val existingAnswerLocale: String = "",
+        val existingQuestionTtsText: String = "",
+        val existingAnswerTtsText: String = "",
     )
 
     internal data class ResolvedEvalUpdate(
@@ -315,6 +338,8 @@ class GeminiNoteWorker(
         val useTtsForAnswer: Boolean,
         val questionLocale: String,
         val answerLocale: String,
+        val questionTtsText: String = "",
+        val answerTtsText: String = "",
         val newStatus: Int,
         val newlyApplied: Boolean,
     )
@@ -328,6 +353,8 @@ class GeminiNoteWorker(
         val suggestedAnswer: String,
         val questionLocale: String = "",
         val answerLocale: String = "",
+        val questionTtsText: String = "",
+        val answerTtsText: String = "",
     )
 
     private sealed class AudioEvalOutcome {
@@ -509,7 +536,9 @@ class GeminiNoteWorker(
             AbstractNote.AI_SUGGESTED_QUESTION,
             AbstractNote.AI_SUGGESTED_ANSWER,
             AbstractNote.QUESTION_LOCALE,
-            AbstractNote.ANSWER_LOCALE
+            AbstractNote.ANSWER_LOCALE,
+            AbstractNote.QUESTION_TTS_TEXT,
+            AbstractNote.ANSWER_TTS_TEXT
         )
         val selection = """
             ((${AbstractNote.QUESTION} IS NOT NULL AND ${AbstractNote.QUESTION} != '')
@@ -545,6 +574,8 @@ class GeminiNoteWorker(
             val sugAIdx = c.getColumnIndex(AbstractNote.AI_SUGGESTED_ANSWER)
             val qLocIdx = c.getColumnIndex(AbstractNote.QUESTION_LOCALE)
             val aLocIdx = c.getColumnIndex(AbstractNote.ANSWER_LOCALE)
+            val qTtsIdx = c.getColumnIndex(AbstractNote.QUESTION_TTS_TEXT)
+            val aTtsIdx = c.getColumnIndex(AbstractNote.ANSWER_TTS_TEXT)
 
             while (c.moveToNext()) {
                 list.add(
@@ -564,7 +595,9 @@ class GeminiNoteWorker(
                         existingSuggestedQuestion = if (sugQIdx != -1) c.getString(sugQIdx) else null,
                         existingSuggestedAnswer = if (sugAIdx != -1) c.getString(sugAIdx) else null,
                         existingQuestionLocale = if (qLocIdx != -1) NoteLocale.normalize(c.getString(qLocIdx)) else "",
-                        existingAnswerLocale = if (aLocIdx != -1) NoteLocale.normalize(c.getString(aLocIdx)) else ""
+                        existingAnswerLocale = if (aLocIdx != -1) NoteLocale.normalize(c.getString(aLocIdx)) else "",
+                        existingQuestionTtsText = if (qTtsIdx != -1) (c.getString(qTtsIdx) ?: "").trim() else "",
+                        existingAnswerTtsText = if (aTtsIdx != -1) (c.getString(aTtsIdx) ?: "").trim() else ""
                     )
                 )
             }
@@ -673,6 +706,8 @@ $rules
                     .put("suggestedAnswer", JSONObject().put("type", "string").put("description", "Clean verbatim answer transcript preserving all spoken items and acronyms as spoken (only fixing audio mishearings, verbal filler, TTS pronunciation, or verified factual errors), or the clean answerTranscript if no change is needed."))
                     .put("questionLocale", JSONObject().put("type", "string").put("description", "Single BCP-47 locale tag ONLY if the entire Question side is in one non-English language for native TTS (e.g. 'es', 'ja', 'fr', 'de'); empty string '' for English or mixed-language sides."))
                     .put("answerLocale", JSONObject().put("type", "string").put("description", "Single BCP-47 locale tag ONLY if the entire Answer side is in one non-English language for native TTS (e.g. 'es', 'ja', 'fr', 'de'); empty string '' for English or mixed-language sides."))
+                    .put("questionTtsText", JSONObject().put("type", "string").put("description", "Optional TTS-friendly spoken version of suggestedQuestion ONLY when suggestedQuestion contains raw symbols, operators, shortcuts, or ALL_CAPS_UNDERSCORE identifiers that Android TTS would swallow or mangle (e.g. visual '{ a: b }' -> spoken 'curly a colon b close curly'). Empty string '' for ordinary speakable prose."))
+                    .put("answerTtsText", JSONObject().put("type", "string").put("description", "Optional TTS-friendly spoken version of suggestedAnswer ONLY when suggestedAnswer contains raw symbols, operators, shortcuts, or ALL_CAPS_UNDERSCORE identifiers that Android TTS would swallow or mangle (e.g. visual '!!' -> spoken 'Exclamation point, exclamation point.', visual 'string | number' -> spoken 'string pipe number.'). Empty string '' for ordinary speakable prose."))
             )
             .put(
                 "required",
@@ -685,6 +720,8 @@ $rules
                     .put("suggestedAnswer")
                     .put("questionLocale")
                     .put("answerLocale")
+                    .put("questionTtsText")
+                    .put("answerTtsText")
             )
 
         val generationConfig = JSONObject()
@@ -734,16 +771,23 @@ $rules
         val outputText = extractOutputTextFromInteraction(JSONObject(responseBody))
         val parsed = JSONObject(stripMarkdownJsonFences(outputText))
 
+        val parsedSuggestedQ = if (parsed.isNull("suggestedQuestion")) "" else parsed.optString("suggestedQuestion", "").trim()
+        val parsedSuggestedA = if (parsed.isNull("suggestedAnswer")) "" else parsed.optString("suggestedAnswer", "").trim()
+        val parsedQTts = if (parsed.isNull("questionTtsText")) "" else parsed.optString("questionTtsText", "").trim()
+        val parsedATts = if (parsed.isNull("answerTtsText")) "" else parsed.optString("answerTtsText", "").trim()
+
         return AudioEvalOutcome.Success(
             GeminiNoteEvaluation(
-                questionTranscript = parsed.optString("questionTranscript", "").trim(),
-                answerTranscript = parsed.optString("answerTranscript", "").trim(),
+                questionTranscript = if (parsed.isNull("questionTranscript")) "" else parsed.optString("questionTranscript", "").trim(),
+                answerTranscript = if (parsed.isNull("answerTranscript")) "" else parsed.optString("answerTranscript", "").trim(),
                 isDubious = parsed.optBoolean("isDubious", false),
-                dubiousReason = parsed.optString("dubiousReason", "").trim(),
-                suggestedQuestion = parsed.optString("suggestedQuestion", "").trim(),
-                suggestedAnswer = parsed.optString("suggestedAnswer", "").trim(),
-                questionLocale = NoteLocale.normalize(parsed.optString("questionLocale", "")),
-                answerLocale = NoteLocale.normalize(parsed.optString("answerLocale", "")),
+                dubiousReason = if (parsed.isNull("dubiousReason")) "" else parsed.optString("dubiousReason", "").trim(),
+                suggestedQuestion = parsedSuggestedQ,
+                suggestedAnswer = parsedSuggestedA,
+                questionLocale = NoteLocale.normalize(if (parsed.isNull("questionLocale")) "" else parsed.optString("questionLocale", "")),
+                answerLocale = NoteLocale.normalize(if (parsed.isNull("answerLocale")) "" else parsed.optString("answerLocale", "")),
+                questionTtsText = NoteTtsText.normalizeOverride(parsedSuggestedQ, parsedQTts),
+                answerTtsText = NoteTtsText.normalizeOverride(parsedSuggestedA, parsedATts),
             )
         )
     }
@@ -803,6 +847,7 @@ $rules
                 if (resolved.questionLocale.isNotEmpty()) {
                     values.put(AbstractNote.QUESTION_LOCALE, resolved.questionLocale)
                 }
+                values.put(AbstractNote.QUESTION_TTS_TEXT, resolved.questionTtsText)
                 values.put(AbstractNote.USE_TTS_FOR_QUESTION, if (resolved.useTtsForQuestion) 1 else 0)
             }
             if (resolved.updateAnswerFields) {
@@ -811,6 +856,7 @@ $rules
                 if (resolved.answerLocale.isNotEmpty()) {
                     values.put(AbstractNote.ANSWER_LOCALE, resolved.answerLocale)
                 }
+                values.put(AbstractNote.ANSWER_TTS_TEXT, resolved.answerTtsText)
                 values.put(AbstractNote.USE_TTS_FOR_ANSWER, if (resolved.useTtsForAnswer) 1 else 0)
             }
             values.put(AbstractNote.AI_SUGGESTION_STATUS, resolved.newStatus)

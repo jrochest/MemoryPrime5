@@ -22,12 +22,16 @@ class ActivityHelper @Inject constructor(
         // TODO Convert ToastSingleton to use dagger injection.
         ToastSingleton.getInstance().context = activity
 
-        // Run one-time FSRS migration for any unmigrated notes.
+        // Run one-time FSRS migration / FSRS-6 schedule sync (fast single-pass SQLite transaction).
         val report = com.md.fsrs.FsrsMigrationRunner.migrateAll(activity)
-        android.util.Log.i("FSRS", report.toLogString())
         if (report.totalMigrated > 0) {
-            val msg = "FSRS migration: ${report.totalMigrated} notes migrated" +
-                    if (report.totalFailed > 0) " (${report.totalFailed} failed)" else ""
+            android.util.Log.i("FSRS", report.toLogString())
+        }
+        val syncReport = com.md.fsrs.FsrsMigrationRunner.syncToFsrs6IfNeeded(activity)
+        if (syncReport.totalMigrated > 0) {
+            android.util.Log.i("FSRS", syncReport.toLogString())
+            val msg = "FSRS-6 sync: ${syncReport.totalMigrated} notes updated" +
+                    if (syncReport.totalFailed > 0) " (${syncReport.totalFailed} failed)" else ""
             ToastSingleton.getInstance().msg(msg)
         }
     }

@@ -98,6 +98,8 @@ public final class Note extends AbstractNote implements BaseColumns, Cloneable {
         cloned.aiFeedbackAudioTranscript = aiFeedbackAudioTranscript;
         cloned.questionLocale = questionLocale;
         cloned.answerLocale = answerLocale;
+        cloned.questionTtsText = questionTtsText;
+        cloned.answerTtsText = answerTtsText;
         return cloned;
     }
 

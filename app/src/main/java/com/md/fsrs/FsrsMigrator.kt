@@ -4,13 +4,13 @@ import com.md.provider.AbstractRep
 import com.md.provider.Note
 
 /**
- * Handles one-time migration of existing SM-2 notes to FSRS state.
+ * Handles migration / FSRS-6 synchronization of notes from SM-2 + historical review logs.
  */
 object FsrsMigrator {
 
     /**
-     * Migrate a single note to FSRS state.
-     * Determines the scenario (A=full history, B=partial, C=no history)
+     * Migrate a single note to FSRS-6 state.
+     * Determines the scenario (A=full history from birth, B=partial, C=no history)
      * and applies the appropriate conversion logic.
      *
      * @param note The note to migrate.
@@ -19,19 +19,18 @@ object FsrsMigrator {
      */
     fun migrateNote(note: Note, reps: List<AbstractRep>): FsrsScheduler.FsrsState {
         if (reps.isEmpty()) {
-            // Scenario C: No history — heuristic fallback
             return mapFromSm2(note)
         }
 
         val totalRepsInNote = note.acq_reps + note.ret_reps
         val sortedReps = reps.sortedBy { it.timeStampMs }
+        val firstInterval = sortedReps.first().interval
 
-        if (sortedReps.size >= totalRepsInNote && totalRepsInNote > 0) {
-            // Scenario A: Full history — replay through FSRS
+        // True full history starts near card birth (first recorded pre-review interval <= 6d).
+        if (sortedReps.size >= totalRepsInNote && totalRepsInNote > 0 && firstInterval <= 6) {
             return replayHistory(sortedReps)
         }
 
-        // Scenario B: Partial history — synthetic start then replay
         return partialReplay(note, sortedReps)
     }
 
@@ -60,7 +59,7 @@ object FsrsMigrator {
     }
 
     /**
-     * Scenario A: Replay full history through the FSRS scheduler.
+     * Scenario A: Replay full history from birth through FSRS-6.
      */
     private fun replayHistory(reps: List<AbstractRep>): FsrsScheduler.FsrsState {
         var current: FsrsScheduler.FsrsState? = null
@@ -70,7 +69,8 @@ object FsrsMigrator {
             val elapsedDays = if (lastTimestampMs == 0L) {
                 0.0
             } else {
-                (rep.timeStampMs - lastTimestampMs).toDouble() / (1000.0 * 3600.0 * 24.0)
+                val rawDays = (rep.timeStampMs - lastTimestampMs).toDouble() / (1000.0 * 3600.0 * 24.0)
+                if (rawDays < 0.5) 0.0 else rawDays.coerceAtLeast(1.0)
             }
             val rating = FsrsScheduler.Rating.fromSm2Grade(rep.score)
             current = FsrsScheduler.nextState(current, rating, elapsedDays)
@@ -85,22 +85,32 @@ object FsrsMigrator {
     }
 
     /**
-     * Scenario B: Partial history.
-     * Create a synthetic initial state from the note's SM-2 values,
-     * then replay the available history from that starting point.
+     * Scenario B: Partial history (notes created before the `reps` table existed).
+     *
+     * Seed stability from `reps[0].interval` (the pre-review interval right BEFORE
+     * the first recorded rep) instead of `note.interval` (which reflects state AFTER
+     * all recorded reps and would otherwise double-count post-log reviews).
      */
     private fun partialReplay(note: Note, reps: List<AbstractRep>): FsrsScheduler.FsrsState {
-        // Start with heuristic state as baseline
-        var current: FsrsScheduler.FsrsState = mapFromSm2(note)
+        val firstRepInterval = reps.first().interval
+        val initialStability = when {
+            firstRepInterval > 0 -> firstRepInterval.toDouble()
+            note.interval > 0 -> note.interval.toDouble()
+            else -> 1.0
+        }
+        var current = FsrsScheduler.FsrsState(
+            stability = initialStability,
+            difficulty = mapEasinessToDifficulty(note.easiness),
+            state = FsrsScheduler.CardState.Review,
+        )
 
-        // Replay available reps from the synthetic starting point
         var lastTimestampMs: Long = 0
         for (rep in reps) {
             val elapsedDays = if (lastTimestampMs == 0L) {
-                // For the first available rep, estimate elapsed from the note's interval
                 rep.interval.toDouble().coerceAtLeast(1.0)
             } else {
-                (rep.timeStampMs - lastTimestampMs).toDouble() / (1000.0 * 3600.0 * 24.0)
+                val rawDays = (rep.timeStampMs - lastTimestampMs).toDouble() / (1000.0 * 3600.0 * 24.0)
+                if (rawDays < 0.5) 0.0 else rawDays.coerceAtLeast(1.0)
             }
             val rating = FsrsScheduler.Rating.fromSm2Grade(rep.score)
             current = FsrsScheduler.nextState(current, rating, elapsedDays)
@@ -115,7 +125,7 @@ object FsrsMigrator {
      * Higher easiness = lower difficulty.
      * D = max(1, min(10, 11 - 2 × easiness))
      */
-    private fun mapEasinessToDifficulty(easiness: Float): Double {
+    fun mapEasinessToDifficulty(easiness: Float): Double {
         return (11.0 - 2.0 * easiness).coerceIn(1.0, 10.0)
     }
 }

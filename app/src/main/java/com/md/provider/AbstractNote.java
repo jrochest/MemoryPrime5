@@ -90,6 +90,10 @@ public class AbstractNote {
 	public static final String QUESTION_LOCALE = "question_locale";
 	/** Optional single BCP-47 TTS locale tag for the Answer side (e.g. "es", "ja", "fr"); blank/null = default English. */
 	public static final String ANSWER_LOCALE = "answer_locale";
+	/** Optional TTS-friendly spoken representation for the Question side when visual text contains symbols/code. */
+	public static final String QUESTION_TTS_TEXT = "question_tts_text";
+	/** Optional TTS-friendly spoken representation for the Answer side when visual text contains symbols/code. */
+	public static final String ANSWER_TTS_TEXT = "answer_tts_text";
 
 	public static final int AI_STATUS_NONE = 0;
 	public static final int AI_STATUS_PENDING = 1;
@@ -146,6 +150,8 @@ public class AbstractNote {
 	protected String aiFeedbackAudioTranscript;
 	protected String questionLocale;
 	protected String answerLocale;
+	protected String questionTtsText;
+	protected String answerTtsText;
 
 	public long getMarkedForReviewAt() {
 		return markedForReviewAt;
@@ -205,6 +211,22 @@ public class AbstractNote {
 
 	public void setAnswerLocale(String answerLocale) {
 		this.answerLocale = answerLocale;
+	}
+
+	public String getQuestionTtsText() {
+		return questionTtsText;
+	}
+
+	public void setQuestionTtsText(String questionTtsText) {
+		this.questionTtsText = questionTtsText;
+	}
+
+	public String getAnswerTtsText() {
+		return answerTtsText;
+	}
+
+	public void setAnswerTtsText(String answerTtsText) {
+		this.answerTtsText = answerTtsText;
 	}
 
 	public String getAiFeedback() {
@@ -473,22 +495,74 @@ public class AbstractNote {
 		this.postponedAt = postponedAt;
 	}
 
-	public String getEffectiveQuestionText() {
-		boolean useSuggested = aiSuggestionStatus == AI_STATUS_APPROVED
+	private boolean shouldUseSuggestedQuestion() {
+		return aiSuggestionStatus == AI_STATUS_APPROVED
 				|| (aiSuggestionStatus == AI_STATUS_NONE && useTtsForQuestion);
-		if (useSuggested && aiSuggestedQuestion != null && !aiSuggestedQuestion.trim().isEmpty()) {
+	}
+
+	private boolean shouldUseSuggestedAnswer() {
+		return aiSuggestionStatus == AI_STATUS_APPROVED
+				|| (aiSuggestionStatus == AI_STATUS_NONE && useTtsForAnswer);
+	}
+
+	public String getEffectiveQuestionText() {
+		if (shouldUseSuggestedQuestion() && aiSuggestedQuestion != null && !aiSuggestedQuestion.trim().isEmpty()) {
 			return aiSuggestedQuestion;
 		}
 		return questionTranscript;
 	}
 
 	public String getEffectiveAnswerText() {
-		boolean useSuggested = aiSuggestionStatus == AI_STATUS_APPROVED
-				|| (aiSuggestionStatus == AI_STATUS_NONE && useTtsForAnswer);
-		if (useSuggested && aiSuggestedAnswer != null && !aiSuggestedAnswer.trim().isEmpty()) {
+		if (shouldUseSuggestedAnswer() && aiSuggestedAnswer != null && !aiSuggestedAnswer.trim().isEmpty()) {
 			return aiSuggestedAnswer;
 		}
 		return answerTranscript;
+	}
+
+	public String getEffectiveQuestionTtsOverride() {
+		if (!shouldUseSuggestedQuestion() || questionTtsText == null) {
+			return null;
+		}
+		String trimmed = questionTtsText.trim();
+		if (trimmed.isEmpty()) {
+			return null;
+		}
+		String visual = getEffectiveQuestionText();
+		if (visual != null && trimmed.equals(visual.trim())) {
+			return null;
+		}
+		return trimmed;
+	}
+
+	public String getEffectiveAnswerTtsOverride() {
+		if (!shouldUseSuggestedAnswer() || answerTtsText == null) {
+			return null;
+		}
+		String trimmed = answerTtsText.trim();
+		if (trimmed.isEmpty()) {
+			return null;
+		}
+		String visual = getEffectiveAnswerText();
+		if (visual != null && trimmed.equals(visual.trim())) {
+			return null;
+		}
+		return trimmed;
+	}
+
+	public String getEffectiveQuestionTtsText() {
+		String override = getEffectiveQuestionTtsOverride();
+		if (override != null) {
+			return override;
+		}
+		return getEffectiveQuestionText();
+	}
+
+	public String getEffectiveAnswerTtsText() {
+		String override = getEffectiveAnswerTtsOverride();
+		if (override != null) {
+			return override;
+		}
+		return getEffectiveAnswerText();
 	}
 
 	public int getCategoryAkaDeckId() {

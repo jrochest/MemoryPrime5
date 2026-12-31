@@ -139,6 +139,7 @@ class DbNoteEditor {
                 putNull(AbstractNote.ANSWER_TRANSCRIPT_MODEL)
                 putNull(AbstractNote.AI_SUGGESTED_ANSWER)
                 put(AbstractNote.ANSWER_LOCALE, "")
+                put(AbstractNote.ANSWER_TTS_TEXT, "")
             } else {
                 put(AbstractNote.QUESTION, note.question)
                 put(AbstractNote.QUESTION_AUDIO_UPDATED_AT, note.questionAudioUpdatedAt)
@@ -151,6 +152,7 @@ class DbNoteEditor {
                 putNull(AbstractNote.QUESTION_TRANSCRIPT_MODEL)
                 putNull(AbstractNote.AI_SUGGESTED_QUESTION)
                 put(AbstractNote.QUESTION_LOCALE, "")
+                put(AbstractNote.QUESTION_TTS_TEXT, "")
             }
             put(AbstractNote.AI_SUGGESTION_STATUS, note.aiSuggestionStatus)
             put(AbstractNote.AI_REVIEWED_AT, note.aiReviewedAt)
@@ -179,6 +181,8 @@ class DbNoteEditor {
             put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, note.aiFeedbackAudioTranscript)
             put(AbstractNote.QUESTION_LOCALE, note.questionLocale)
             put(AbstractNote.ANSWER_LOCALE, note.answerLocale)
+            put(AbstractNote.QUESTION_TTS_TEXT, note.questionTtsText)
+            put(AbstractNote.ANSWER_TTS_TEXT, note.answerTtsText)
         }
         updateValuesForNoteId(note.id, values)
     }
@@ -253,6 +257,8 @@ class DbNoteEditor {
         values.put(AbstractNote.AI_FEEDBACK_AUDIO_TRANSCRIPT, note.aiFeedbackAudioTranscript)
         values.put(AbstractNote.QUESTION_LOCALE, note.questionLocale)
         values.put(AbstractNote.ANSWER_LOCALE, note.answerLocale)
+        values.put(AbstractNote.QUESTION_TTS_TEXT, note.questionTtsText)
+        values.put(AbstractNote.ANSWER_TTS_TEXT, note.answerTtsText)
         values.put(AbstractNote.CATEGORY, note.categoryAkaDeckId)
         values.put(AbstractNote.EASINESS, note.easiness)
         values.put(AbstractNote.ACQ_REPS, note.acq_reps)
@@ -559,6 +565,14 @@ class DbNoteEditor {
         val answerLocaleIndex = query.getColumnIndex(Note.ANSWER_LOCALE)
         if (answerLocaleIndex != -1) {
             loadedNote.answerLocale = query.getString(answerLocaleIndex)
+        }
+        val questionTtsTextIndex = query.getColumnIndex(Note.QUESTION_TTS_TEXT)
+        if (questionTtsTextIndex != -1) {
+            loadedNote.questionTtsText = query.getString(questionTtsTextIndex)
+        }
+        val answerTtsTextIndex = query.getColumnIndex(Note.ANSWER_TTS_TEXT)
+        if (answerTtsTextIndex != -1) {
+            loadedNote.answerTtsText = query.getString(answerTtsTextIndex)
         }
 
         val unseenString = query

@@ -2,6 +2,7 @@ package com.md
 
 import android.content.Context
 import android.util.Log
+import com.md.fsrs.QueueOrderOptimizer
 import com.md.modesetters.DeckInfo
 import com.md.provider.Note
 import dagger.hilt.android.qualifiers.ActivityContext
@@ -15,31 +16,51 @@ class RevisionQueue
     @ActivityContext val context: Context,
     private val audioPlayer: AudioPlayer,
 ) {
+    companion object {
+        /**
+         * Number of cards ahead to re-insert a failed (Learning/Relearning) card so it
+         * is re-tested within the same session (~2–5 min) instead of buried at the tail
+         * of a multi-thousand-card backlog.
+         */
+        const val RELEARN_INSERT_OFFSET = 10
+
+        fun insertForRelearning(
+            queue: MutableList<Note>,
+            note: Note,
+            offset: Int = RELEARN_INSERT_OFFSET,
+        ) {
+            queue.removeIf { it.id == note.id }
+            val targetIdx = if (queue.isEmpty()) 0 else minOf(maxOf(1, offset), queue.size)
+            queue.add(targetIdx, note)
+        }
+    }
+
     private var notesToReview = mutableListOf<Note>()
     fun populate(noteEditor: DbNoteEditor, category: Int) {
         notesToReview.clear()
+        val seenIds = HashSet<Int>()
         for (note in noteEditor.getOverdue(category)) {
-            if (note.is_overdue) {
+            if (note.is_overdue && seenIds.add(note.id)) {
                 notesToReview.add(note)
-            } else {
+            } else if (!note.is_overdue) {
                 Log.wtf(this.javaClass.toString(),
                         "The overdue function is screwed up")
             }
         }
 
-        // TODO restore ability to have these go last.
-        // Perhaps by never repeating ids
         for (note in noteEditor.getAquisitionReps(category)) {
-            if (note.is_due_for_acquisition_rep) {
+            if (note.is_due_for_acquisition_rep && seenIds.add(note.id)) {
                 notesToReview.add(note)
-            } else {
+            } else if (!note.is_due_for_acquisition_rep) {
                 Log.wtf(this.javaClass.toString(),
                         "The overdue function is screwed up")
             }
         }
 
-        // Sort mostly by interval and use priority to break ties.
-        notesToReview.sortBy { note: Note -> (note.interval * 10000 + -note.priority) }
+        // Order by FSRS-6 Descending Retrievability + Hard-Repel spoiler dispersion
+        // + Soft Mini-Clustering within each retrievability band.
+        val daysSinceStart = CategorySingleton.getInstance().daysSinceStart
+        notesToReview = QueueOrderOptimizer.orderQueue(notesToReview, daysSinceStart)
     }
 
     fun add(newVal: Note) {
@@ -72,6 +93,14 @@ class RevisionQueue
             notesToReview.removeIf { it.id == currentNote.id }
             notesToReview.add(currentNote)
         }
+    }
+
+    /**
+     * Re-inserts a lapsed/relearning card a short distance ahead in the active queue so it
+     * gets an intra-session consolidation review rather than disappearing behind a backlog.
+     */
+    fun requeueForRelearning(currentNote: Note, offset: Int = RELEARN_INSERT_OFFSET) {
+        insertForRelearning(notesToReview, currentNote, offset)
     }
 
     fun removeNote(id: Int) {
@@ -116,6 +145,8 @@ class RevisionQueue
             note.aiFeedbackAudioTranscript = fresh.aiFeedbackAudioTranscript
             note.questionLocale = fresh.questionLocale
             note.answerLocale = fresh.answerLocale
+            note.questionTtsText = fresh.questionTtsText
+            note.answerTtsText = fresh.answerTtsText
         }
     }
 

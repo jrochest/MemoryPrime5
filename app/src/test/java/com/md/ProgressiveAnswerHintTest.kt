@@ -132,4 +132,101 @@ class ProgressiveAnswerHintTest {
         assertEquals(":_", ProgressiveAnswerHint.hintForStep("::", 1))
         assertEquals("::", ProgressiveAnswerHint.hintForStep("::", 2))
     }
+
+    @Test
+    fun spokenHintForStep_speaksNatoInitialsThenSpacedLettersThenFullAnswer() {
+        assertNull(ProgressiveAnswerHint.spokenHintForStep("Jane Doe", 0))
+        assertEquals("Hint: Juliett, Delta.", ProgressiveAnswerHint.spokenHintForStep("Jane Doe", 1))
+        assertEquals("Hint: J a, Delta.", ProgressiveAnswerHint.spokenHintForStep("Jane Doe", 2))
+        assertEquals("Hint: J a, D o.", ProgressiveAnswerHint.spokenHintForStep("Jane Doe", 3))
+        assertEquals(
+            "Hint: Jane Doe.",
+            ProgressiveAnswerHint.spokenHintForStep("Jane Doe", ProgressiveAnswerHint.maxSteps("Jane Doe"))
+        )
+    }
+
+    @Test
+    fun resolveGradeForHint_capsLightHintToHardAndHeavyHintToAgain() {
+        // No hint used -> ratings untouched.
+        val noHintGood = ProgressiveAnswerHint.resolveGradeForHint(4, "Jane Doe", 0)
+        assertEquals(4, noHintGood.effectiveGrade)
+        assertFalse(noHintGood.wasCapped)
+
+        // Step 1 (initials nudge) on multi-letter answer -> Good/Easy capped to Hard (2).
+        val step1Good = ProgressiveAnswerHint.resolveGradeForHint(4, "Jane Doe", 1)
+        assertEquals(2, step1Good.effectiveGrade)
+        assertTrue(step1Good.wasCapped)
+        assertEquals(ProgressiveAnswerHint.HintGradeCapReason.CAPPED_HARD_LIGHT_HINT, step1Good.reason)
+
+        val step1Easy = ProgressiveAnswerHint.resolveGradeForHint(5, "Jane Doe", 1)
+        assertEquals(2, step1Easy.effectiveGrade)
+        assertTrue(step1Easy.wasCapped)
+
+        // Step 1 + already graded Hard -> stays Hard (not double-penalized).
+        val step1Hard = ProgressiveAnswerHint.resolveGradeForHint(2, "Jane Doe", 1)
+        assertEquals(2, step1Hard.effectiveGrade)
+        assertFalse(step1Hard.wasCapped)
+
+        // Step 1 + graded Again -> stays Again.
+        val step1Again = ProgressiveAnswerHint.resolveGradeForHint(1, "Jane Doe", 1)
+        assertEquals(1, step1Again.effectiveGrade)
+        assertFalse(step1Again.wasCapped)
+
+        // Step 3 on "Jane Doe" (7 chars; step 3 reveals 4/7 = 57% >= 50%) -> Heavy hint -> Again (1).
+        val heavyGood = ProgressiveAnswerHint.resolveGradeForHint(4, "Jane Doe", 3)
+        assertEquals(1, heavyGood.effectiveGrade)
+        assertTrue(heavyGood.wasCapped)
+        assertEquals(ProgressiveAnswerHint.HintGradeCapReason.CAPPED_AGAIN_HEAVY_HINT, heavyGood.reason)
+
+        // Full reveal -> Again even if user chose Hard.
+        val fullHard = ProgressiveAnswerHint.resolveGradeForHint(
+            2,
+            "Jane Doe",
+            ProgressiveAnswerHint.maxSteps("Jane Doe")
+        )
+        assertEquals(1, fullHard.effectiveGrade)
+        assertTrue(fullHard.wasCapped)
+
+        // Single-character answer: step 1 reveals full answer -> Again.
+        val singleChar = ProgressiveAnswerHint.resolveGradeForHint(4, "A", 1)
+        assertEquals(1, singleChar.effectiveGrade)
+        assertEquals(ProgressiveAnswerHint.HintGradeCapReason.CAPPED_AGAIN_HEAVY_HINT, singleChar.reason)
+    }
+
+    @Test
+    fun dualVisualAndSpokenAnswers_deriveUsefulProgressiveAndSpokenHints() {
+        val bangSource = ProgressiveAnswerHint.hintSourceText(
+            visualAnswer = "!!",
+            spokenAnswer = "Exclamation point, exclamation point.",
+        )
+        assertEquals("Exclamation point, exclamation point.", bangSource)
+        assertEquals("E_ p_ e_ p_", ProgressiveAnswerHint.hintForStep(bangSource, 1))
+        assertEquals("Hint: Echo, Papa, Echo, Papa.", ProgressiveAnswerHint.spokenHintForStep(bangSource, 1))
+        // Step 1 on spoken form is a light hint (Hard), not an instant heavy-hint spoil.
+        val bangGrade = ProgressiveAnswerHint.resolveGradeForHint(4, bangSource, 1)
+        assertEquals(2, bangGrade.effectiveGrade)
+        assertEquals(ProgressiveAnswerHint.HintGradeCapReason.CAPPED_HARD_LIGHT_HINT, bangGrade.reason)
+
+        val pipeSource = ProgressiveAnswerHint.hintSourceText(
+            visualAnswer = "string | number",
+            spokenAnswer = "string pipe number.",
+        )
+        assertEquals("s_ p_ n_", ProgressiveAnswerHint.hintForStep(pipeSource, 1))
+        assertEquals("Hint: Sierra, Papa, November.", ProgressiveAnswerHint.spokenHintForStep(pipeSource, 1))
+
+        // Falls back cleanly to visual text when spoken override is blank/null.
+        assertEquals("BinarySearch", ProgressiveAnswerHint.hintSourceText("BinarySearch", ""))
+        assertEquals("BinarySearch", ProgressiveAnswerHint.hintSourceText("BinarySearch", null))
+    }
+
+    @Test
+    fun legacySymbolOnlyAnswersWithoutSpokenOverride_speakSymbolNamesInsteadOfSilence() {
+        assertEquals("Hint: colon.", ProgressiveAnswerHint.spokenHintForStep("::", 1))
+        assertEquals("Hint: colon colon.", ProgressiveAnswerHint.spokenHintForStep("::", 2))
+        assertEquals("Hint: exclamation point.", ProgressiveAnswerHint.spokenHintForStep("!!", 1))
+        assertEquals(
+            "Hint: exclamation point exclamation point.",
+            ProgressiveAnswerHint.spokenHintForStep("!!", 2)
+        )
+    }
 }

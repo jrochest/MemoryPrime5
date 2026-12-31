@@ -60,7 +60,7 @@ class MpReviewPipelineTest(unittest.TestCase):
     def test_audit_passes_clean_chunk_and_catches_violations(self):
         with tempfile.TemporaryDirectory() as tmp:
             in_notes = [
-                {"id": 1, "questionTranscript": "What protocol secures web traffic?"},
+                {"id": 1, "questionTranscript": "What protocol secures web traffic? Tango acronym."},
                 {"id": 2, "questionTranscript": "♪"},
                 {"id": 3, "questionTranscript": "Android constant"},
             ]
@@ -696,6 +696,300 @@ class MpReviewPipelineTest(unittest.TestCase):
                 mp_review.LOCAL_DB = old_db
                 mp_review.REVIEWS_DIR = old_reviews
                 mp_review.REVIEWED_IDS_FILE = old_reviewed
+
+
+    def test_audit_catches_answer_leaks_unsolicited_nato_and_bloat_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_notes = [
+                {
+                    "id": 10,
+                    "questionTranscript": "Famous World War I flying ace nickname.",
+                    "answerTranscript": "Red Baron.",
+                },
+                {
+                    "id": 11,
+                    "questionTranscript": "What package provides functional pipeline APIs in Java?",
+                    "answerTranscript": "java.util.stream",
+                },
+                {
+                    "id": 12,
+                    "questionTranscript": "Who composed Symphony Example?",
+                    "answerTranscript": "Clara Vance.",
+                },
+                {
+                    "id": 13,
+                    "questionTranscript": "Who wrote the novel?",
+                    "answerTranscript": "Jane Doe.",
+                    "aiFeedback": "Add NATO hint Juliett, Delta please",
+                },
+                {
+                    "id": 14,
+                    "questionTranscript": "Is it Silver Lake or Silvers Lake?",
+                    "answerTranscript": "Silver Lake.",
+                },
+            ]
+            with open(os.path.join(tmp, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+
+            bad_out = [
+                {
+                    "id": 10,
+                    "isDubious": True,
+                    "dubiousReason": "Clarified nickname.",
+                    "suggestedQuestion": "In aviation history, what was the baronial nickname of the famous red-plane pilot?",
+                    "suggestedAnswer": "Red Baron.",
+                },
+                {
+                    "id": 11,
+                    "isDubious": True,
+                    "dubiousReason": "Clarified package.",
+                    "suggestedQuestion": "In Java, which package provides high-level streaming utilities for functional pipelines?",
+                    "suggestedAnswer": "java dot util dot stream.",
+                },
+                {
+                    "id": 12,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "In 1998 classical music, which celebrated symphonic composer created the award winning orchestral work Symphony Example? (Hint: Charlie, Victor)",
+                    "suggestedAnswer": "Clara Vance.",
+                },
+                {
+                    "id": 13,
+                    "isDubious": True,
+                    "dubiousReason": "Added requested hint.",
+                    "suggestedQuestion": "Who wrote the novel? (Hint: Juliett, Delta)",
+                    "suggestedAnswer": "Jane Doe.",
+                },
+                {
+                    "id": 14,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "In geography, is the landmark Silver Lake or Silvers Lake?",
+                    "suggestedAnswer": "Silver Lake.",
+                },
+            ]
+            with open(os.path.join(tmp, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(bad_out, f)
+
+            res = mp_review.audit_reviewed_batch(tmp, chunk_num=1)
+            errs = "\n".join(res["errors"])
+            warns = "\n".join(res["warnings"])
+
+            self.assertIn("#10: answer-word/stem leak", errs)
+            self.assertIn("baronial", errs)
+            self.assertIn("#11: answer-word/stem leak", errs)
+            self.assertIn("#12: unsolicited NATO hint", errs)
+            # #13 explicitly asked for hint in feedback -> must NOT trigger unsolicited NATO error
+            self.assertNotIn("#13:", errs)
+            # #14 is forced-choice ("or") -> must NOT trigger leak error
+            self.assertNotIn("#14:", errs)
+            # #12 injected unmentioned year 1998 and bloated 4 -> 18 words -> both warnings
+            self.assertIn("#12: injected unmentioned year", warns)
+            self.assertIn("#12: heavy question expansion", warns)
+
+    def test_audit_accepts_spoken_letter_cues_accents_and_soft_prefix_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_notes = [
+                {"id": 20, "questionTranscript": "M-word for a negative supplement label.", "answerTranscript": "Mislabeled."},
+                {"id": 21, "questionTranscript": "One driver of strength gains, P phrase.", "answerTranscript": "Progressive overload."},
+                {"id": 22, "questionTranscript": "SC, the thing that wraps a callback.", "answerTranscript": "suspendCoroutine"},
+                {"id": 23, "questionTranscript": "The siege plan against Münster, three words.", "answerTranscript": "Wall around Münster."},
+                {"id": 24, "questionTranscript": "What replaced the zoom setter method?", "answerTranscript": "setTextSize"},
+            ]
+            out = [
+                {"id": 20, "isDubious": False, "dubiousReason": "", "suggestedQuestion": "What negative word describes many supplements? (Hint: Mike)", "suggestedAnswer": "Mislabeled."},
+                {"id": 21, "isDubious": False, "dubiousReason": "", "suggestedQuestion": "In strength training, what drives muscle growth? (Hint: Papa phrase)", "suggestedAnswer": "Progressive overload."},
+                {"id": 22, "isDubious": False, "dubiousReason": "", "suggestedQuestion": "In Kotlin, what wraps a callback as a suspending call? (Hint: Sierra, Charlie)", "suggestedAnswer": "suspendCoroutine"},
+                {"id": 23, "isDubious": False, "dubiousReason": "", "suggestedQuestion": "During the Münster Rebellion, what was the three-word siege plan?", "suggestedAnswer": "Wall around Münster."},
+                {"id": 24, "isDubious": False, "dubiousReason": "", "suggestedQuestion": "In Android, which method came before setTextZoom?", "suggestedAnswer": "setTextSize."},
+            ]
+            with open(os.path.join(tmp, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+            with open(os.path.join(tmp, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(out, f)
+            res = mp_review.audit_reviewed_batch(tmp, chunk_num=1)
+            self.assertEqual(res["errors"], [])
+            self.assertIn("#24: possible answer-prefix overlap", "\n".join(res["warnings"]))
+
+    def test_dual_visual_and_spoken_tts_audit_merge_and_report(self):
+        self.assertEqual(mp_review.normalize_tts_text_override("!!", "Exclamation point, exclamation point."), ("Exclamation point, exclamation point.", True))
+        self.assertEqual(mp_review.normalize_tts_text_override("BinarySearch", "BinarySearch"), ("", True))
+        self.assertEqual(mp_review.normalize_tts_text_override("!!", 123), ("", False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_dir = os.path.join(tmp, "dual_tts_batch")
+            os.makedirs(batch_dir, exist_ok=True)
+            in_notes = [
+                {
+                    "id": 950,
+                    "deck": "Main Active",
+                    "questionTranscript": "In Kotlin, what operator asserts non-null? Echo, Papa, Echo, Papa.",
+                    "answerTranscript": "Exclamation point, exclamation point.",
+                },
+                {
+                    "id": 951,
+                    "deck": "Main Active",
+                    "questionTranscript": "What Android constant lowers volume briefly during audio focus loss?",
+                    "answerTranscript": "AudioFocus loss transient can duck.",
+                },
+                {
+                    "id": 952,
+                    "deck": "Main Active",
+                    "questionTranscript": "What TypeScript union syntax holds string or number?",
+                    "answerTranscript": "string pipe number.",
+                },
+            ]
+            with open(os.path.join(batch_dir, "chunk_001.json"), "w") as f:
+                json.dump(in_notes, f)
+
+            # Bad case: raw symbols or ALL_CAPS_UNDERSCORE inside spoken override, plus leak in spoken Q.
+            bad_out = [
+                {
+                    "id": 950,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "In Kotlin, what operator asserts non-null? (Hint: Echo, Papa, Echo, Papa)",
+                    "suggestedAnswer": "!!",
+                    "answerTtsText": "!!",
+                },
+                {
+                    "id": 951,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "What Android constant lowers volume briefly during audio focus loss?",
+                    "suggestedAnswer": "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK",
+                    "answerTtsText": "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK",
+                },
+                {
+                    "id": 952,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "What TypeScript syntax holds string or number?",
+                    "questionTtsText": "What TypeScript syntax uses string | number?",
+                    "suggestedAnswer": "string | number",
+                    "answerTtsText": "string | number",
+                },
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(bad_out, f)
+            bad_res = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            bad_errs = "\n".join(bad_res["errors"])
+            self.assertIn("#951 (A): raw ALL_CAPS_UNDERSCORE", bad_errs)
+            self.assertIn("#952 (Q): spoken TTS override still contains raw symbol", bad_errs)
+
+            # Clean dual visual + spoken case passes audit (including visual ALL_CAPS_UNDERSCORE + NATO on spoken answer)
+            good_out = [
+                {
+                    "id": 950,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "In Kotlin, what operator asserts non-null? (Hint: Echo, Papa, Echo, Papa)",
+                    "suggestedAnswer": "!!",
+                    "answerTtsText": "Exclamation point, exclamation point.",
+                },
+                {
+                    "id": 951,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "What Android constant lowers volume briefly during audio focus loss?",
+                    "suggestedAnswer": "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK",
+                    "answerTtsText": "AudioFocus loss transient can duck.",
+                },
+                {
+                    "id": 952,
+                    "isDubious": False,
+                    "dubiousReason": "",
+                    "suggestedQuestion": "What TypeScript union syntax holds string or number?",
+                    "questionTtsText": "What TypeScript union syntax holds string or number?",
+                    "suggestedAnswer": "string | number",
+                    "answerTtsText": "string pipe number.",
+                },
+            ]
+            with open(os.path.join(batch_dir, "reviewed_chunk_001.json"), "w") as f:
+                json.dump(good_out, f)
+            ok_res = mp_review.audit_reviewed_batch(batch_dir, chunk_num=1)
+            self.assertEqual(ok_res["errors"], [])
+            self.assertEqual(ok_res["stats"]["dualTtsText"], 3)
+            self.assertTrue(any("#952: questionTtsText is identical" in w for w in ok_res["warnings"]))
+
+            old_reviews = mp_review.REVIEWS_DIR
+            old_reviewed_file = mp_review.REVIEWED_IDS_FILE
+            try:
+                mp_review.REVIEWS_DIR = tmp
+                mp_review.REVIEWED_IDS_FILE = os.path.join(tmp, "reviewed_ids.json")
+                ns = type(
+                    "Args",
+                    (),
+                    {
+                        "batch_id": "dual_tts_batch",
+                        "include_transcripts": None,
+                        "tts_all": False,
+                        "stage_pending": False,
+                        "clear_marked": False,
+                        "force_update": False,
+                        "model": "test-model",
+                        "output": None,
+                        "no_default_output": True,
+                    },
+                )()
+                mp_review.cmd_merge(ns)
+                with open(os.path.join(batch_dir, "push_payload.json"), "r") as f:
+                    payload = json.load(f)
+                self.assertEqual(payload[0]["aiSuggestedAnswer"], "!!")
+                self.assertEqual(payload[0]["answerTtsText"], "Exclamation point, exclamation point.")
+                self.assertEqual(payload[0]["aiSuggestionStatus"], 2)
+                self.assertEqual(payload[1]["aiSuggestedAnswer"], "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK")
+                self.assertEqual(payload[1]["answerTtsText"], "AudioFocus loss transient can duck.")
+                # Identical questionTtsText normalizes to empty string on merge.
+                self.assertEqual(payload[2]["questionTtsText"], "")
+                self.assertEqual(payload[2]["answerTtsText"], "string pipe number.")
+            finally:
+                mp_review.REVIEWS_DIR = old_reviews
+                mp_review.REVIEWED_IDS_FILE = old_reviewed_file
+
+        # Verify decision_signature stays backwards-compatible when TTS overrides are empty
+        sig_old = mp_review.decision_signature(2, True, True, 0, 100, "", "Q", "A", "", "", "", "")
+        sig_same = mp_review.decision_signature(2, True, True, 0, 100, "", "Q", "A", "", "", "", "", "", "")
+        sig_dual = mp_review.decision_signature(2, True, True, 0, 100, "", "Q", "!!", "", "", "", "", "", "Exclamation point, exclamation point.")
+        self.assertEqual(sig_old, sig_same)
+        self.assertNotEqual(sig_old, sig_dual)
+
+        # Verify action & cumulative markdown render spoken TTS lines cleanly
+        item = {
+            "id": 950,
+            "deck": "Main Active",
+            "status": "approved",
+            "statusCode": 2,
+            "ttsMode": "tts_both",
+            "markedForReview": True,
+            "markedForReviewAt": 1700000000000,
+            "decidedAt": 0,
+            "reviewModel": "test",
+            "questionAudio": "",
+            "answerAudio": "",
+            "originalTranscriptQ": "In Kotlin, what operator asserts non-null?",
+            "originalTranscriptA": "Exclamation point, exclamation point.",
+            "finalQ": "In Kotlin, what operator asserts non-null?",
+            "finalA": "!!",
+            "questionTtsText": "",
+            "answerTtsText": "Exclamation point, exclamation point.",
+            "dubiousReason": "",
+            "feedback": "",
+            "signalKinds": ["marked"],
+        }
+        empty_state = {
+            "runs": [],
+            "feedbackById": {},
+            "diagnosesById": {},
+            "proposedSplits": [],
+            "retireCandidates": {},
+            "flaggedLeeches": {},
+            "ruleProposals": [],
+        }
+        action_md = mp_review.render_action_markdown(empty_state, [item])
+        cum_md = mp_review.render_cumulative_markdown(empty_state, [item])
+        self.assertIn("**SPOKEN A (TTS):** Exclamation point, exclamation point.", action_md)
+        self.assertIn("**Spoken A (TTS):** Exclamation point, exclamation point.", cum_md)
 
 
 if __name__ == "__main__":

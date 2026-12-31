@@ -87,9 +87,17 @@ class SearchModeComposeManager @Inject constructor(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(text = "Note ID: ${note.id}", style = MaterialTheme.typography.labelSmall)
                             Spacer(Modifier.height(4.dp))
-                            Text(text = "Q: ${note.questionTranscript ?: "(no transcript)"}", style = MaterialTheme.typography.bodyMedium)
+                            Text(text = "Q: ${note.effectiveQuestionText ?: "(no transcript)"}", style = MaterialTheme.typography.bodyMedium)
+                            val qSpoken = note.effectiveQuestionTtsOverride
+                            if (!qSpoken.isNullOrBlank()) {
+                                Text(text = "Spoken Q: $qSpoken", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Divider(modifier = Modifier.padding(vertical = 4.dp))
-                            Text(text = "A: ${note.answerTranscript ?: "(no transcript)"}", style = MaterialTheme.typography.bodyMedium)
+                            Text(text = "A: ${note.effectiveAnswerText ?: "(no transcript)"}", style = MaterialTheme.typography.bodyMedium)
+                            val aSpoken = note.effectiveAnswerTtsOverride
+                            if (!aSpoken.isNullOrBlank()) {
+                                Text(text = "Spoken A: $aSpoken", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -99,8 +107,14 @@ class SearchModeComposeManager @Inject constructor(
 
     private suspend fun performSearch(query: String): List<Note> = withContext(Dispatchers.IO) {
         val notes = mutableListOf<Note>()
-        val selection = "${AbstractNote.QUESTION_TRANSCRIPT} LIKE ? OR ${AbstractNote.ANSWER_TRANSCRIPT} LIKE ?"
-        val args = arrayOf("%$query%", "%$query%")
+        val selection = "${AbstractNote.QUESTION_TRANSCRIPT} LIKE ? " +
+            "OR ${AbstractNote.ANSWER_TRANSCRIPT} LIKE ? " +
+            "OR ${AbstractNote.AI_SUGGESTED_QUESTION} LIKE ? " +
+            "OR ${AbstractNote.AI_SUGGESTED_ANSWER} LIKE ? " +
+            "OR ${AbstractNote.QUESTION_TTS_TEXT} LIKE ? " +
+            "OR ${AbstractNote.ANSWER_TTS_TEXT} LIKE ?"
+        val pattern = "%$query%"
+        val args = arrayOf(pattern, pattern, pattern, pattern, pattern, pattern)
         val cursor = context.contentResolver.query(
             AbstractNote.CONTENT_URI,
             null,
@@ -113,6 +127,13 @@ class SearchModeComposeManager @Inject constructor(
             while (it.moveToNext()) {
                 val qTransIdx = it.getColumnIndex(Note.QUESTION_TRANSCRIPT)
                 val aTransIdx = it.getColumnIndex(Note.ANSWER_TRANSCRIPT)
+                val aiSugQIdx = it.getColumnIndex(Note.AI_SUGGESTED_QUESTION)
+                val aiSugAIdx = it.getColumnIndex(Note.AI_SUGGESTED_ANSWER)
+                val aiStatusIdx = it.getColumnIndex(Note.AI_SUGGESTION_STATUS)
+                val useTtsQIdx = it.getColumnIndex(Note.USE_TTS_FOR_QUESTION)
+                val useTtsAIdx = it.getColumnIndex(Note.USE_TTS_FOR_ANSWER)
+                val qTtsIdx = it.getColumnIndex(Note.QUESTION_TTS_TEXT)
+                val aTtsIdx = it.getColumnIndex(Note.ANSWER_TTS_TEXT)
                 val idIdx = it.getColumnIndex(Note._ID)
                 val catIdx = it.getColumnIndex(Note.CATEGORY)
                 
@@ -125,6 +146,13 @@ class SearchModeComposeManager @Inject constructor(
                 note.id = id
                 note.questionTranscript = qT
                 note.answerTranscript = aT
+                if (aiSugQIdx != -1) note.aiSuggestedQuestion = it.getString(aiSugQIdx)
+                if (aiSugAIdx != -1) note.aiSuggestedAnswer = it.getString(aiSugAIdx)
+                if (aiStatusIdx != -1) note.aiSuggestionStatus = it.getInt(aiStatusIdx)
+                if (useTtsQIdx != -1) note.isUseTtsForQuestion = it.getInt(useTtsQIdx) != 0
+                if (useTtsAIdx != -1) note.isUseTtsForAnswer = it.getInt(useTtsAIdx) != 0
+                if (qTtsIdx != -1) note.questionTtsText = it.getString(qTtsIdx)
+                if (aTtsIdx != -1) note.answerTtsText = it.getString(aTtsIdx)
                 notes.add(note)
             }
         }

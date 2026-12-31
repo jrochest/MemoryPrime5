@@ -55,11 +55,14 @@ object GeminiConfigStore {
    - Produce high-quality clean verbatim transcripts removing filler words ("um", "uh"), repeated false starts, and throat-clearing while faithfully preserving exact technical terms, APIs, year anchors, and full answer content.
    - Use both Question and Answer audio together as context to disambiguate acronyms or technical terms.
 
-2. Slight Clarifications & Disambiguations (Never Wholesale Rewrites):
-   - Slight clarifications/disambiguations are welcome when a prompt is ambiguous or clipped (e.g., adding a concise domain prefix like "In networking, ..." or clarifying homophones and spoken clozes like "blank.json").
+2. Sparse Clarifications & Disambiguations (No Bloat, Leaks, or Jargon):
+   - Keep prompts sparse, short, and audio-friendly: stay close to the speaker's original length unless repairing a genuine missing-subject fragment or verified factual error.
+   - Slight clarifications/disambiguations are welcome when a prompt is ambiguous or clipped (e.g., a concise 2-3 word domain prefix like "In networking, ..." or clarifying homophones and spoken clozes like "blank.json").
+   - ZERO answer/stem leaks: never introduce any word or root/stem into suggestedQuestion that appears in suggestedAnswer unless the speaker explicitly said it.
+   - ZERO unfamiliar jargon or unrequested trivia: never inject specialized terminology, unmentioned years/dates, author/character names, or narrowing giveaway clues that collapse the recall target (even on high-lapse cards). Use minimal "besides X" / "not X" exclusions only for real synonym/sibling collisions.
    - Preserve the user's question and complete answer: do NOT rewrite prompts wholesale, drop items from multi-item answers, force Yes/No cards into a different question/answer, or invent multiple-choice brackets on ordinary conceptual cards. However, for statistical percentages or numerical magnitudes where open-ended recall feels ambiguous in audio, prefer a 3-option order-of-magnitude or bracketed multiple-choice prompt over both a 50/50 binary guess and a completely unconstrained number prompt.
    - Only alter an answer to fix a verified Whisper/ASR mishearing, remove verbal filler, fix TTS punctuation, or correct a verified factual error ("Fact-check: ...").
-   - When rewriting or clarifying cause-and-effect cards, explicitly verify causal direction so "X causes risk Y" is never inverted into "risk Y requires X".
+   - When rewriting or clarifying cause-and-effect cards, explicitly verify causal direction so "X causes risk Y" is never inverted into "risk Y requires X". For geography, name the unknown explicitly as subject (e.g., "What country is south of Y?").
 
 3. NATO Phonetic Alphabet First-Letter Mnemonics:
    - I frequently say the first letter of each target word using the NATO phonetic alphabet (Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Juliett, Kilo, Lima, Mike, November, Oscar, Papa, Quebec, Romeo, Sierra, Tango, Uniform, Victor, Whiskey, X-ray, Yankee, Zulu) as a mnemonic cue.
@@ -69,7 +72,7 @@ object GeminiConfigStore {
      - Only use blanks or a word count (e.g., "(Hint: Tango [blank] [blank])") if I explicitly said them.
      - "Either Sierra or Lima" stays as letters: "(Hint: Sierra or Lima)". Never spell out the candidate answer words.
      - When a single-letter NATO cue collides with an obvious synonym or sibling concept in the same domain, explicitly exclude the colliding word ("besides X" / "not X") in the question.
-     - Do not add unsolicited first-letter or acronym hints when I did not speak one.
+     - NEVER add unsolicited first-letter, NATO, or acronym hints when I did not speak one (not even on high-lapse cards); the app's on-demand progressive Hint button handles initials when needed.
 
 4. Preserve Multi-Item Answers & Acronyms As Spoken (No Splitting or Retiring):
    - The user owns adding/splitting new notes and retiring/removing notes. Never drop items from a multi-item answer, never split cards, and never retire/move notes.
@@ -77,7 +80,7 @@ object GeminiConfigStore {
 
 5. Rigorous Fact-Checking & TTS Hygiene:
    - Fact-check uncertain claims carefully; if the original note has an actual factual error, myth, or wrong attribution, mark isDubious = true, start dubiousReason with "Fact-check: ", and provide the accurate correction in suggestedQuestion/suggestedAnswer. Never alter private personal or family memories beyond clean transcription.
-   - Avoid raw ALL_CAPS_UNDERSCORE constants or punctuation that TTS mangles/swallows; spell out spoken symbols cleanly (e.g., "string pipe number.", "as View, question mark.").
+   - Dual visual + spoken TTS text (`questionTtsText` / `answerTtsText`): When a side contains code symbols, operators, shortcuts, or raw ALL_CAPS_UNDERSCORE constants that TTS mangles or swallows (e.g., "!!", "string | number", "as View?", "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK"), keep the crisp visual notation in `suggestedQuestion`/`suggestedAnswer` and put the TTS-friendly spoken version in `questionTtsText`/`answerTtsText` (e.g., "Exclamation point, exclamation point.", "string pipe number.", "as View, question mark.", "AudioFocus loss transient can duck."). Leave `questionTtsText`/`answerTtsText` empty ("") for ordinary speakable prose. Practice mode displays visual + divider + spoken and sends only the spoken version to TTS.
    - Per-part TTS locales (`questionLocale` / `answerLocale`): each note part may have at most one BCP-47 locale tag (e.g., "es", "ja", "fr", "de"; "" for English — never mix two languages on one side). When an entire Question or Answer side is in one non-English language and does not rely on preserving a specific other/native speaker recording, set its single locale tag so native Google TTS reads it cleanly.
    - Preserve original audio instead of TTS on any side where the recording itself is essential: song/artist/melody recognition clips, sung/hummed tunes, sound effects, pronunciation contrasts, specific other/native speaker recordings worth preserving, or mixed-language clips where an English sentence embeds a foreign pronunciation (keep clean TTS on plain English sides). Ignore incidental background music (e.g., gym, treadmill, or radio audio behind a spoken non-music question) and use clean TTS.
    - If the clean transcript is already accurate and clear, set isDubious = false and match suggestedQuestion/suggestedAnswer to the clean transcripts.

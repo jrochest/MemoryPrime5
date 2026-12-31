@@ -112,6 +112,7 @@ class CurrentNotePartManager @Inject constructor(
                 note.answerTranscriptModel = null
                 note.aiSuggestedAnswer = null
                 note.answerLocale = ""
+                note.answerTtsText = ""
             } else {
                 note.question = filename
                 note.questionAudioUpdatedAt = nowMs
@@ -124,6 +125,7 @@ class CurrentNotePartManager @Inject constructor(
                 note.questionTranscriptModel = null
                 note.aiSuggestedQuestion = null
                 note.questionLocale = ""
+                note.questionTtsText = ""
             }
 
             note.aiSuggestionStatus = if (otherSideHasApprovedAi) {
@@ -169,7 +171,9 @@ class CurrentNotePartManager @Inject constructor(
                 old.aiFeedbackAudio != updated.aiFeedbackAudio ||
                 old.aiFeedbackAudioTranscript != updated.aiFeedbackAudioTranscript ||
                 old.questionLocale != updated.questionLocale ||
-                old.answerLocale != updated.answerLocale
+                old.answerLocale != updated.answerLocale ||
+                old.questionTtsText != updated.questionTtsText ||
+                old.answerTtsText != updated.answerTtsText
         if (changed) {
             noteStateFlow.value = current.copy(
                 currentNote = updated,

@@ -26,6 +26,8 @@ object FsrsMigrationRunner {
     private const val KEY_MIGRATION_COMPLETED = "migration_completed"
     private const val KEY_MIGRATION_TIMESTAMP = "migration_timestamp_ms"
     private const val KEY_REPORT_JSON = "migration_report"
+    private const val KEY_FSRS6_SYNC_VERSION = "fsrs6_sync_version"
+    private const val CURRENT_FSRS6_SYNC_VERSION = 1
 
     /**
      * Migration result for a single note.
@@ -297,6 +299,211 @@ object FsrsMigrationRunner {
     }
 
     /**
+     * Check if the one-time FSRS-6 re-sync (fixing partial-history stability inflation
+     * and extending stale SM-2 `next_rep` dates whose true FSRS-6 R is still > 90%)
+     * has already completed.
+     */
+    fun isFsrs6SyncCompleted(context: Context): Boolean {
+        return getPrefs(context).getInt(KEY_FSRS6_SYNC_VERSION, 0) >= CURRENT_FSRS6_SYNC_VERSION
+    }
+
+    /**
+     * Compute the safe updated `next_rep` day when syncing a migrated review note to FSRS-6.
+     * Only extends `next_rep` forward when FSRS-6 predicts the card is not yet due (R > 90%),
+     * never pulling future-scheduled cards prematurely into today's backlog.
+     */
+    fun computeSyncedNextRep(
+        grade: Int,
+        lastRep: Int,
+        existingNextRep: Int,
+        fsrsStability: Double,
+    ): Int {
+        if (grade < 2 || lastRep <= 0 || fsrsStability <= 0.0) {
+            return existingNextRep
+        }
+        val fsrsInterval = FsrsScheduler.nextInterval(fsrsStability, FsrsScheduler.DEFAULT_RETENTION)
+        val fsrsNextRep = lastRep + fsrsInterval
+        return maxOf(existingNextRep, fsrsNextRep)
+    }
+
+    /**
+     * One-time fast batch upgrade to personalized FSRS-6:
+     * 1. Loads all review history in a single sequential scan (no N+1 queries).
+     * 2. Recomputes accurate FSRS-6 (stability, difficulty, state) using fixed Scenario A/B/C.
+     * 3. Safely extends stale SM-2 `next_rep` dates where FSRS-6 retrievability is still > 90%
+     *    so phantom-overdue cards stop cluttering the backlog.
+     */
+    fun syncToFsrs6IfNeeded(context: Context): MigrationReport {
+        if (isFsrs6SyncCompleted(context)) {
+            return MigrationReport()
+        }
+
+        val startTime = System.currentTimeMillis()
+        val report = MigrationReport()
+        var db: SQLiteDatabase? = null
+
+        try {
+            db = SQLiteDatabase.openDatabase(
+                DbContants.getDatabasePath(),
+                null,
+                SQLiteDatabase.OPEN_READWRITE
+            )
+            if (!validateSchema(db, report)) {
+                return report
+            }
+
+            // Load entire reps table in one pass grouped by note_id.
+            val repsByNote = HashMap<Int, ArrayList<AbstractRep>>(32768)
+            db.rawQuery(
+                "SELECT ${AbstractRep.NOTE_ID}, ${AbstractRep.INTERVAL}, ${AbstractRep.SCORE}, ${AbstractRep.TIME_STAMP_MS} " +
+                    "FROM reps WHERE ${AbstractRep.TIME_STAMP_MS} > 0 ORDER BY ${AbstractRep.NOTE_ID} ASC, ${AbstractRep.TIME_STAMP_MS} ASC",
+                null
+            ).use { repsCursor ->
+                val idxNoteId = repsCursor.getColumnIndexOrThrow(AbstractRep.NOTE_ID)
+                val idxInterval = repsCursor.getColumnIndexOrThrow(AbstractRep.INTERVAL)
+                val idxScore = repsCursor.getColumnIndexOrThrow(AbstractRep.SCORE)
+                val idxTs = repsCursor.getColumnIndexOrThrow(AbstractRep.TIME_STAMP_MS)
+                while (repsCursor.moveToNext()) {
+                    val nid = repsCursor.getInt(idxNoteId)
+                    val list = repsByNote.getOrPut(nid) { ArrayList(8) }
+                    list.add(
+                        AbstractRep(
+                            nid,
+                            repsCursor.getInt(idxInterval),
+                            repsCursor.getInt(idxScore),
+                            repsCursor.getLong(idxTs),
+                        )
+                    )
+                }
+            }
+
+            var totalFound = 0
+            var totalMigrated = 0
+            var totalFailed = 0
+            var scenarioA = 0
+            var scenarioB = 0
+            var scenarioC = 0
+            var nextRepExtendedCount = 0
+
+            val updateStmt = db.compileStatement(
+                "UPDATE notes SET " +
+                    "${AbstractNote.FSRS_STABILITY} = ?, " +
+                    "${AbstractNote.FSRS_DIFFICULTY} = ?, " +
+                    "${AbstractNote.FSRS_STATE} = ?, " +
+                    "${Note.NEXT_REP} = ? " +
+                    "WHERE ${Note._ID} = ?"
+            )
+
+            db.beginTransaction()
+            try {
+                val columns = "${Note._ID}, ${Note.EASINESS}, ${Note.GRADE}, " +
+                    "${Note.LAST_REP}, ${Note.NEXT_REP}, ${Note.ACQ_REPS}, " +
+                    "${Note.RET_REPS}, ${Note.LAPSES}, ${Note.UNSEEN}"
+                db.rawQuery("SELECT $columns FROM notes", null).use { c ->
+                    val idxId = c.getColumnIndexOrThrow(Note._ID)
+                    val idxEase = c.getColumnIndexOrThrow(Note.EASINESS)
+                    val idxGrade = c.getColumnIndexOrThrow(Note.GRADE)
+                    val idxLast = c.getColumnIndexOrThrow(Note.LAST_REP)
+                    val idxNext = c.getColumnIndexOrThrow(Note.NEXT_REP)
+                    val idxAcq = c.getColumnIndexOrThrow(Note.ACQ_REPS)
+                    val idxRet = c.getColumnIndexOrThrow(Note.RET_REPS)
+                    val idxLapses = c.getColumnIndexOrThrow(Note.LAPSES)
+                    val idxUnseen = c.getColumnIndexOrThrow(Note.UNSEEN)
+
+                    while (c.moveToNext()) {
+                        totalFound++
+                        val noteId = c.getInt(idxId)
+                        try {
+                            val grade = c.getInt(idxGrade)
+                            val lastRep = c.getInt(idxLast)
+                            val nextRep = c.getInt(idxNext)
+                            val acqReps = c.getInt(idxAcq)
+                            val retReps = c.getInt(idxRet)
+
+                            val note = Note("", "", 0).apply {
+                                id = noteId
+                                easiness = c.getFloat(idxEase)
+                                this.grade = grade
+                                last_rep = lastRep
+                                next_rep = nextRep
+                                acq_reps = acqReps
+                                ret_reps = retReps
+                                lapses = c.getInt(idxLapses)
+                                isUnseen = c.getString(idxUnseen) == "1"
+                            }
+
+                            val reps = repsByNote[noteId].orEmpty()
+                            val totalReps = acqReps + retReps
+                            when {
+                                reps.isEmpty() -> scenarioC++
+                                reps.size >= totalReps && totalReps > 0 && reps.first().interval <= 6 -> scenarioA++
+                                else -> scenarioB++
+                            }
+
+                            val fsrsState = FsrsMigrator.migrateNote(note, reps)
+                            val syncedNextRep = computeSyncedNextRep(
+                                grade = grade,
+                                lastRep = lastRep,
+                                existingNextRep = nextRep,
+                                fsrsStability = fsrsState.stability,
+                            )
+                            if (syncedNextRep > nextRep) {
+                                nextRepExtendedCount++
+                            }
+
+                            updateStmt.clearBindings()
+                            updateStmt.bindDouble(1, fsrsState.stability)
+                            updateStmt.bindDouble(2, fsrsState.difficulty)
+                            updateStmt.bindLong(3, fsrsState.state.value.toLong())
+                            updateStmt.bindLong(4, syncedNextRep.toLong())
+                            updateStmt.bindLong(5, noteId.toLong())
+                            updateStmt.executeUpdateDelete()
+                            totalMigrated++
+                        } catch (e: Exception) {
+                            totalFailed++
+                            Log.e(TAG, "FSRS-6 sync failed for note $noteId: ${e.message}")
+                        }
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                updateStmt.close()
+                db.endTransaction()
+            }
+
+            val durationMs = System.currentTimeMillis() - startTime
+            getPrefs(context).edit()
+                .putBoolean(KEY_MIGRATION_COMPLETED, true)
+                .putInt(KEY_FSRS6_SYNC_VERSION, CURRENT_FSRS6_SYNC_VERSION)
+                .putLong(KEY_MIGRATION_TIMESTAMP, System.currentTimeMillis())
+                .apply()
+
+            Log.i(
+                TAG,
+                "FSRS-6 sync complete: $totalMigrated/$totalFound notes (A=$scenarioA, B=$scenarioB, C=$scenarioC), " +
+                    "extended next_rep on $nextRepExtendedCount cards in ${durationMs}ms"
+            )
+            return MigrationReport(
+                totalNotesFound = totalFound,
+                totalMigrated = totalMigrated,
+                totalFailed = totalFailed,
+                scenarioACounts = scenarioA,
+                scenarioBCounts = scenarioB,
+                scenarioCCounts = scenarioC,
+                durationMs = durationMs,
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "FSRS-6 sync failed: ${e.message}", e)
+            return MigrationReport(
+                validationErrors = mutableListOf("FSRS-6 sync error: ${e.message}"),
+                durationMs = System.currentTimeMillis() - startTime,
+            )
+        } finally {
+            db?.close()
+        }
+    }
+
+    /**
      * Rollback ALL notes from FSRS back to SM-2.
      *
      * This resets the three FSRS columns to their "unmigrated" sentinel values.
@@ -330,9 +537,10 @@ object FsrsMigrationRunner {
                         "${AbstractNote.FSRS_STATE} = 0"
             )
 
-            // Clear migration completion flag so it can be re-run
+            // Clear migration and FSRS-6 sync completion flags so they can be re-run
             getPrefs(context).edit()
                 .putBoolean(KEY_MIGRATION_COMPLETED, false)
+                .putInt(KEY_FSRS6_SYNC_VERSION, 0)
                 .apply()
 
             Log.i(TAG, "FSRS rollback complete: $count notes reverted to SM-2")

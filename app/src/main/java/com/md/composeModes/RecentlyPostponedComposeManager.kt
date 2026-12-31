@@ -172,11 +172,27 @@ class RecentlyPostponedComposeManager @Inject constructor(
                                 text = "Q: ${note.effectiveQuestionText?.takeIf { it.isNotBlank() } ?: "(no transcript)"}",
                                 style = MaterialTheme.typography.bodyMedium
                             )
+                            val qSpoken = note.effectiveQuestionTtsOverride
+                            if (!qSpoken.isNullOrBlank()) {
+                                Text(
+                                    text = "Spoken Q: $qSpoken",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Divider(modifier = Modifier.padding(vertical = 6.dp))
                             Text(
                                 text = "A: ${note.effectiveAnswerText?.takeIf { it.isNotBlank() } ?: "(no transcript)"}",
                                 style = MaterialTheme.typography.bodyMedium
                             )
+                            val aSpoken = note.effectiveAnswerTtsOverride
+                            if (!aSpoken.isNullOrBlank()) {
+                                Text(
+                                    text = "Spoken A: $aSpoken",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -191,9 +207,9 @@ class RecentlyPostponedComposeManager @Inject constructor(
                                         val speedUp = settingsStateModel.speedUpPlayback.value
                                         playbackJob = scope.launch {
                                             try {
-                                                val qText = note.effectiveQuestionText
-                                                val playedQTts = if (note.isUseTtsForQuestion && !qText.isNullOrBlank()) {
-                                                    TtsSpeaker.speakAndAwaitCompletion(qText, speedUp = speedUp)
+                                                val qText = note.effectiveQuestionTtsText
+                                                val playedQTts = if ((note.isUseTtsForQuestion || note.question.isNullOrBlank()) && !qText.isNullOrBlank()) {
+                                                    TtsSpeaker.speakAndAwaitCompletion(qText, speedUp = speedUp, localeTag = note.questionLocale)
                                                 } else {
                                                     false
                                                 }
@@ -201,9 +217,9 @@ class RecentlyPostponedComposeManager @Inject constructor(
                                                     audioPlayer.suspendPlayReturningTrueIfLoadedFileChanged(note.question)
                                                 }
 
-                                                val aText = note.effectiveAnswerText
-                                                val playedATts = if (note.isUseTtsForAnswer && !aText.isNullOrBlank()) {
-                                                    TtsSpeaker.speakAndAwaitCompletion(aText, speedUp = speedUp)
+                                                val aText = note.effectiveAnswerTtsText
+                                                val playedATts = if ((note.isUseTtsForAnswer || note.answer.isNullOrBlank()) && !aText.isNullOrBlank()) {
+                                                    TtsSpeaker.speakAndAwaitCompletion(aText, speedUp = speedUp, localeTag = note.answerLocale)
                                                 } else {
                                                     false
                                                 }

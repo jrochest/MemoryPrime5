@@ -1,66 +1,51 @@
-# Click Scheme — FSRS-Based Interaction Model
+# Click Scheme — Context-Aware FSRS-6 Interaction Model
 
-MemoryPrime uses a **two-mode click system** for practicing notes. Clicks are counted in rapid succession — a pause between clicks finalizes the action.
+MemoryPrime uses a **rhythm-tap navigation model** (working identically on screen taps and Bluetooth shutter clickers) with **separate command menus for Question Mode and Answer Mode**.
 
-## Default Mode
+## Rhythm-Tap Gestures (500ms rapid-click window)
 
-| Clicks | Rating | Description |
-|--------|--------|-------------|
-| 1 | **Good** | Normal recall. Proceeds to next note. |
-| 2 | **Again** | Failed to recall. Note re-enters the queue. |
-| 3 | **Back** | Undo — go back to previous question ↔ answer. |
-| 4 | **Easy** | Effortless recall. Longer interval before next review. |
-| 5 | **Hard** | Difficult recall. Shorter interval / decreased easiness. |
-| 6+ | **Secondary** | Enter secondary mode for destructive actions. |
+| Rapid Taps | Action |
+|------------|--------|
+| **1 tap (slow)** | Step **forward** through options (voice announces selected option) |
+| **2 taps (rapid)** | **Execute** the selected option (or option **1** immediately if none selected) |
+| **3 taps (rapid)** | Step **backward** through options (wraps to last option) |
+| **4+ taps (rapid)** | **Cancel** selection |
 
-**On questions:** Clicks 1–4 flip to the answer side. Ratings are only applied when viewing the answer.
+Switching between Question and Answer automatically resets any pending menu selection to `0`.
 
-### Grade Mapping (Note.java)
+## Question Mode Menu (6 Options)
 
-| FSRS Rating | Internal Grade | Easiness Effect |
-|-------------|---------------|-----------------|
-| Again | 1 | Drops to acquisition phase |
-| Hard | 2 | Easiness −0.16 |
-| Good | 4 | No easiness change |
-| Easy | 5 | Easiness +0.10 |
+Grading options (`Good`, `Bad`, `Easy`, `Hard`) are intentionally hidden on the Question side so you cannot grade before hearing the answer.
 
-## Secondary Mode
+| Option | Voice / Badge | Action |
+|--------|---------------|--------|
+| **1** | **Proceed** | Flip from Question to Answer (also triggered by an immediate double tap) |
+| **2** | **Hint** | Reveal next progressive initials/letter hint AND speak it aloud via TTS (NATO phonetic initials on Step 1) |
+| **3** | **Back** | Undo to previous Answer |
+| **4** | **Postpone** | Move note to end of queue |
+| **5** | **Mark / Unmark** | Toggle review flag for AI review |
+| **6** | **Delete** | Delete note from storage |
 
-Entered via 6 clicks in Default mode. Used for destructive actions that require confirmation.
+## Answer Mode Menu (8 Options)
 
-| Clicks | Action |
-|--------|--------|
-| 1 | **Pending Postpone** — requeue note to end of queue |
-| 2 | **Pending Delete** — delete note from storage |
-| 3+ | **Back to Default** — exit secondary mode |
+Slots **3–6** remain identical to Question Mode for consistent muscle memory.
 
-### Confirmation Flow
+| Option | Voice / Badge | Action |
+|--------|---------------|--------|
+| **1** | **Good** | Normal recall (auto-capped to **Hard** if a light hint was used, or **Again** if a heavy hint revealed ≥50% / full answer) |
+| **2** | **Bad** | Failed recall (`Again` — re-inserts card ~10 positions ahead for intra-session relearning) |
+| **3** | **Back** | Undo back to Question |
+| **4** | **Postpone** | Move note to end of queue |
+| **5** | **Mark / Unmark** | Toggle review flag for AI review |
+| **6** | **Delete** | Delete note from storage |
+| **7** | **Easy** | Effortless recall (subject to hint-aware cap) |
+| **8** | **Hard** | Difficult recall (capped to **Again** if a heavy hint revealed ≥50% / full answer) |
 
-After selecting a pending action, TTS announces "triple click to confirm":
+### FSRS-6 Grade Mapping (`Note.java` / `FsrsScheduler.kt`)
 
-| Clicks | Result |
-|--------|--------|
-| 1 | **Cancel** — return to Default mode, no action taken |
-| 3 | **Confirm** — execute the pending action (rapid clicks within 300ms) |
-| 2, 4, 5 | No action — stay in pending state |
-
-After confirmation or cancellation, the system returns to Default mode.
-
-## State Machine
-
-```
-Default Mode
-  ├── 1 click → Good (proceed)
-  ├── 2 clicks → Again (failed)
-  ├── 3 clicks → Back/Undo
-  ├── 4 clicks → Easy (easy recall)
-  ├── 5 clicks → Hard (difficult)
-  └── 6+ clicks → Secondary Mode
-                    ├── 1 click → Pending Postpone
-                    │               ├── 1 click → Cancel → Default
-                    │               └── 3 clicks → Confirm → Default
-                    ├── 2 clicks → Pending Delete
-                    │               ├── 1 click → Cancel → Default
-                    │               └── 3 clicks → Confirm → Default
-                    └── 3+ clicks → Back to Default
-```
+| FSRS Rating | Internal Grade | Hint-Aware Cap Rule |
+|-------------|---------------|---------------------|
+| **Again** | `1` | Forced if heavy hint used (≥50% of characters or full answer revealed) |
+| **Hard** | `2` | Maximum passing grade if light hint used (Step 1 initials or <50% revealed) |
+| **Good** | `4` | Unassisted normal recall |
+| **Easy** | `5` | Unassisted effortless recall |
